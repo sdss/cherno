@@ -94,6 +94,9 @@ async def set(
 
     If the value is not passed, the default value is reset.
 
+    With --cast list the value must be a comma-separated list, and its items are
+    strings. With --cast bool it can be true/false, yes/no, on/off, or 1/0.
+
     """
 
     if key in ["observatory"]:
@@ -111,9 +114,9 @@ async def set(
         elif cast == "str":
             parsed = str(value)
         elif cast == "list":
-            parsed = list(value)
+            parsed = [item.strip() for item in value.split(",") if item.strip()]
         elif cast == "bool":
-            parsed = bool(value)
+            parsed = click.BOOL.convert(value, None, None)
         else:
             raise TypeError()
     except Exception:

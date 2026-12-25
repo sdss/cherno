@@ -218,21 +218,12 @@ class TestConfig:
             ("--cast float 20", 20.0),
             ("--cast str 20", "20"),
             ("--cast bool 1", True),
-            pytest.param(
-                "--cast bool False",
-                False,
-                marks=pytest.mark.xfail(
-                    strict=True, reason='#33: bool("False") is True.'
-                ),
-            ),
-            pytest.param(
-                "--cast list gfa1,gfa2",
-                ["gfa1", "gfa2"],
-                marks=pytest.mark.xfail(
-                    strict=True,
-                    reason="#33: The string is converted to a list of characters.",
-                ),
-            ),
+            ("--cast bool 0", False),
+            ("--cast bool true", True),
+            ("--cast bool False", False),
+            ("--cast list gfa1", ["gfa1"]),
+            ("--cast list gfa1,gfa2", ["gfa1", "gfa2"]),
+            ("--cast list 'gfa1, gfa2'", ["gfa1", "gfa2"]),
         ],
     )
     async def test_set(self, run, args: str, expected):
