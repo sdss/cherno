@@ -52,9 +52,9 @@ Keep changes small, correct, and consistent with the existing architecture. Pref
 
 ### Python versions and dependencies
 
-- `cherno` supports Python 3.10 to 3.15. Do not use syntax or standard library features that are not available in Python 3.10.
-- In Python 3.12 and older some dependencies (`numpy`, `scipy`, `contourpy`, `pyarrow`) are pinned to versions that can be installed on CentOS 7. Do not relax those pins without confirming with the user.
-- As a result the code must work with NumPy 1 and 2, and with pandas 2 and 3 (Python 3.15 only has wheels for the latter). In particular, with pandas 3 the arrays returned by `.to_numpy()` and `.values` can be read-only.
+- `cherno` supports Python 3.12 to 3.15. Do not use syntax or standard library features that are not available in Python 3.12.
+- `cherno` 1.4 and newer do not support CentOS 7 or NumPy 1. The `1.3.x` versions are the last ones that do.
+- The code must work with pandas 2 and 3 (Python 3.15 only has wheels for the latter). In particular, with pandas 3 the arrays returned by `.to_numpy()` and `.values` can be read-only.
 - Add dependencies with `uv add` (or `uv add --dev`) and keep `uv.lock` in sync. Do not upgrade unrelated packages in the lockfile.
 
 ### Git and GitHub workflow
@@ -100,7 +100,7 @@ Run the smallest relevant validation for the scope of the change. Typical comman
 
 The guider tests need the `coordio` calibrations. Set `$WOKCALIB_DIR` to the colon-separated paths to `apo/wok_calibs/sloanFlatCMM` and `lco/wok_calibs/duPontFlatCMM` in a checkout of [fps_calibrations](https://github.com/sdss/fps_calibrations). Without them those tests are skipped; mention it when that happens.
 
-For changes that affect dependencies or language features, also test the oldest and newest supported versions in a separate environment, for example `UV_PROJECT_ENVIRONMENT=/tmp/cherno-3.10 uv run -p 3.10 pytest tests/`.
+For changes that affect dependencies or language features, also test the oldest and newest supported versions in a separate environment, for example `UV_PROJECT_ENVIRONMENT=/tmp/cherno-3.12 uv run -p 3.12 pytest tests/`.
 
 If a `ty` diagnostic cannot be fixed, silence it on that line with `# ty: ignore[<rule>]` and a comment explaining why.
 
