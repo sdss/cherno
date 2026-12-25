@@ -19,7 +19,23 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
+      # The action only accepts semantic versions, so it fails with 1.3.0b1.
+      - name: Create pre-release
+        id: prerelease
+        if: contains(github.ref_name, 'a') || contains(github.ref_name, 'b') || contains(github.ref_name, 'rc')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          awk -v version="$GITHUB_REF_NAME" '
+            /^## / { found = ($2 == version); next }
+            found
+          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease \
+            --title "cherno $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
+
       - name: Create release
+        if: steps.prerelease.conclusion == 'skipped'
         uses: taiki-e/create-gh-release-action@v1
         with:
           title: cherno $version
