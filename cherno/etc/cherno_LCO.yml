@@ -74,17 +74,18 @@ focus_sensitivity: 7.25
 
 enabled_axes: ['ra', 'dec', 'rot']
 
+# The integral term (ti) is multiplied by the time between exposures, in seconds.
 guide_loop:
   ra:
     pid:
       k: 0.7
-      ti: 0.01
+      ti: 0.002
     min_correction: 0.03
     max_correction: 60
   dec:
     pid:
       k: 0.7
-      ti: 0.01
+      ti: 0.002
     min_correction: 0.03
     max_correction: 60
   rot:
