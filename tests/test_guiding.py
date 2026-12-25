@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import socket
 import time
 from functools import partial
 
@@ -441,8 +442,9 @@ async def test_gaia_timeout(command, get_guider, simulate, mocker, use_astrometr
 async def test_gaia_no_reply():
     """Tests the query with a server that accepts the connection but never replies."""
 
-    server = await asyncio.start_server(lambda *_: asyncio.sleep(60), "127.0.0.1", 0)
-    port = server.sockets[0].getsockname()[1]
+    # The system accepts the connections but nothing reads from them.
+    server = socket.create_server(("127.0.0.1", 0))
+    port = server.getsockname()[1]
 
     max_lag = 0.0
 
