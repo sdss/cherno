@@ -213,7 +213,13 @@ def get_callback(
         target_rms=target_rms,
         command=params.command,
     )
-    params.command.actor.state._guider_obj = guider  # To update PID coeffs.
+
+    # Stop the processes of the previous guider. At this point its loop has finished.
+    actor_state = params.command.actor.state
+    if actor_state._guider_obj is not None:
+        actor_state._guider_obj.close()
+
+    actor_state._guider_obj = guider  # To update PID coeffs.
 
     async def process_callback(command: ChernoCommandType, images: list[str]):
         ast_solution = await guider.process(

@@ -68,6 +68,16 @@ def expose(actor, mocker):
     return expose
 
 
+async def test_previous_guider_is_closed(actor, guider, expose):
+    """The processes of the previous guider are stopped by the next command."""
+
+    await actor.invoke_mock_command("guide --no-continuous -t 10")
+    guider.close.assert_not_called()
+
+    await actor.invoke_mock_command("guide --no-continuous -t 10")
+    guider.close.assert_called_once_with()
+
+
 async def test_guide_one(actor, guider, expose):
     command = await actor.invoke_mock_command("guide --no-continuous -t 10")
 
@@ -282,6 +292,7 @@ class TestReprocess:
         (_, images), kwargs = process.await_args
         assert images == [str(tmp_path / "61055" / "gimg-gfa1n-0012.fits")]
         assert kwargs == {"overwrite": True, "correct": False}
+        cherno.actor.commands.reprocess.Guider.return_value.close.assert_called_once()  # ty: ignore[missing-attribute]  # Mock.
 
     async def test_no_images(self, actor, process):
         command = await actor.invoke_mock_command("reprocess 61055 12")

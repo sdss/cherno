@@ -37,7 +37,7 @@ Keep changes small, correct, and consistent with the existing architecture. Pref
 - Keep the code compatible with both observatories (APO and LCO). Site-specific values belong in the configuration files, not in the code. Changes to one configuration file usually need to be considered for the other.
 - The configuration can be modified while the actor is running (`config set`). Read values from `config` when they are needed instead of caching them at import time.
 - Do not block the event loop. Run blocking or CPU-heavy work (for example extraction or cross-matching) in an executor.
-- Functions that run in a process executor cannot access the actor or its state. Create the executors with `cherno.utils.run_in_executor` or `get_mp_context` so that the processes see the current configuration.
+- Functions that run in a process executor cannot access the actor or its state. Use `cherno.utils.run_in_executor`, which runs them in a persistent pool with the current configuration. Never `fork` the actor, create a pool for each call, or wait for the processes in the event loop: that can freeze the actor (see [#38](https://github.com/sdss/cherno/issues/38)).
 - Avoid unrelated refactors or broad cleanup in the same patch.
 - Add or update tests for any bug fix or feature change that affects runtime behaviour. Use the simulated images in `tests/simulation.py` and the fixtures in `tests/conftest.py`. Tests must not require Tron, the cameras, the Gaia database, or astrometry.net.
 - New and changed code should aim for full test coverage. This is not a blocking requirement, but uncovered lines in a change should be the exception, and the overall coverage should not decrease.

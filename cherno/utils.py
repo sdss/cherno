@@ -11,12 +11,15 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import multiprocessing
+import os
 import pathlib
-import sys
+import pickle
+import threading
 import warnings
+from concurrent.futures.process import BrokenProcessPool
 from functools import partial
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Callable
 
 import matplotlib.pyplot as plt
 import numpy
@@ -35,60 +38,214 @@ if TYPE_CHECKING:
 warnings.simplefilter("ignore", category=CoordIOUserWarning)
 
 
-def get_mp_context():
-    """Returns the ``multiprocessing`` context to use for short-lived workers.
+# One process for each GFA camera.
+N_WORKERS = 6
 
-    Python 3.14 changed the default start method on Linux from ``fork`` to
-    ``forkserver``. With the latter the workers do not see changes to the
-    configuration done at runtime (e.g., with the ``config set`` command), and
-    need to import all the modules again for each new pool. On Linux we always use
-    ``fork``; on other systems we use the default start method.
+
+def get_mp_context():
+    """Returns the ``multiprocessing`` context to use to start processes.
+
+    Always uses ``spawn``. The actor is a multithreaded process and forking it can copy
+    a lock that is being held by another thread, in which case the new process never
+    finishes (see https://github.com/sdss/cherno/issues/38). Processes created with
+    ``spawn`` do not see changes to the configuration done at runtime (e.g., with the
+    ``config set`` command). `.run_in_executor` sends them the current configuration.
 
     """
 
-    if sys.platform == "linux":
-        return multiprocessing.get_context("fork")
-
-    return multiprocessing.get_context()
+    return multiprocessing.get_context("spawn")
 
 
-async def run_in_executor(fn, *args, catch_warnings=False, executor="thread", **kwargs):
+def set_worker_config(pickled_config: bytes):
+    """Replaces the configuration in a worker process."""
+
+    new_config = pickle.loads(pickled_config)
+
+    config.clear()
+    config.update(new_config)
+
+
+def exit_with_parent():
+    """Exits the worker if the main process dies.
+
+    Otherwise the workers would keep running if the actor is killed.
+
+    """
+
+    parent = multiprocessing.parent_process()
+    if parent is None:
+        return
+
+    def wait_parent():
+        parent.join()
+        os._exit(1)
+
+    threading.Thread(target=wait_parent, daemon=True).start()
+
+
+def _run_in_worker(pickled_config: bytes, fn: Callable[[], Any]):
+    """Runs a function in a worker process with the configuration of the main process.
+
+    Returns the result of the function and a list with the message, category, file name,
+    and line number of the warnings issued.
+
+    """
+
+    set_worker_config(pickled_config)
+
+    with warnings.catch_warnings(record=True) as records:
+        result = fn()
+
+    return result, [(w.message, w.category, w.filename, w.lineno) for w in records]
+
+
+class WorkerPool:
+    """A persistent pool of processes that is replaced if a worker gets stuck or dies.
+
+    The processes are started the first time that they are needed and then reused.
+    None of the methods wait for the processes, so they do not block the event loop.
+
+    """
+
+    def __init__(self, max_workers: int = N_WORKERS):
+        self.max_workers = max_workers
+        self._executor: concurrent.futures.ProcessPoolExecutor | None = None
+
+    async def run(self, fn: Callable[[], Any], timeout: float | None = None):
+        """Runs a function in one of the processes.
+
+        Parameters
+        ----------
+        fn
+            The function to run. Must be possible to pickle it.
+        timeout
+            Time to wait for the function to complete, in seconds, including the time
+            that it is queued. If it is exceeded all the processes are killed, because
+            there is no other way of stopping the function, and any other function
+            that was running fails.
+
+        """
+
+        if self._executor is None:
+            self._executor = concurrent.futures.ProcessPoolExecutor(
+                self.max_workers,
+                mp_context=get_mp_context(),
+                initializer=exit_with_parent,
+            )
+
+        executor = self._executor
+
+        try:
+            # Pickle the configuration now in case it changes before the job is sent.
+            future = asyncio.get_running_loop().run_in_executor(
+                executor,
+                _run_in_worker,
+                pickle.dumps(config),
+                fn,
+            )
+
+            # Do not use wait_for(). We would not be able to distinguish the timeout
+            # from a TimeoutError raised by the function.
+            try:
+                done, _ = await asyncio.wait([future], timeout=timeout)
+            except asyncio.CancelledError:
+                future.cancel()
+                raise
+
+            if not done:
+                future.cancel()
+                self._discard(executor)
+                raise ChernoError(f"Process timed out after {timeout} seconds.")
+
+            result, records = future.result()
+
+        except BrokenProcessPool as err:
+            self._discard(executor)
+            raise ChernoError("A process in the pool died or was killed.") from err
+
+        # Without a registry, repeated warnings are not ignored.
+        for message, category, filename, lineno in records:
+            warnings.warn_explicit(message, category, filename, lineno)
+
+        return result
+
+    def close(self):
+        """Kills the processes. New ones are started if the pool is used again."""
+
+        if self._executor is not None:
+            self._discard(self._executor)
+
+    def _discard(self, executor: concurrent.futures.ProcessPoolExecutor):
+        """Kills the processes of an executor and stops using it."""
+
+        # Several functions can fail at the same time. Do not discard the new executor.
+        if self._executor is executor:
+            self._executor = None
+
+        # There is not a public method to do this before Python 3.14. This needs to be
+        # done before shutdown(), which clears the list of processes.
+        for process in list((executor._processes or {}).values()):
+            process.kill()
+
+        executor.shutdown(wait=False, cancel_futures=True)
+
+
+_worker_pool = WorkerPool()
+
+
+async def run_in_executor(
+    fn,
+    *args,
+    catch_warnings=False,
+    executor="thread",
+    timeout: float | None = None,
+    **kwargs,
+):
     """Runs a function in an executor.
 
     In addition to streamlining the use of the executor, this function
     catches any warning issued during the execution and reissues them
     after the executor is done. This is important when using the
     actor log handler since inside the executor there is no loop that
-    CLU can use to output the warnings.
+    CLU can use to output the warnings. With ``executor="process"`` the
+    warnings are always reissued.
 
     In general, note that the function must not try to do anything with
     the actor since they run on different loops.
+
+    With ``executor="process"`` the function runs in a persistent pool of
+    processes, with the current configuration. If it takes longer than
+    ``timeout`` seconds, or the process dies, it raises a `.ChernoError` and the
+    pool is replaced. ``timeout`` cannot be used with ``executor="thread"``.
 
     """
 
     fn = partial(fn, *args, **kwargs)
 
-    if executor == "thread":
-        executor = concurrent.futures.ThreadPoolExecutor
-    elif executor == "process":
-        executor = partial(
-            concurrent.futures.ProcessPoolExecutor,
-            mp_context=get_mp_context(),
-        )
-    else:
+    if executor == "process":
+        return await _worker_pool.run(fn, timeout=timeout)
+    elif executor != "thread":
         raise ValueError("Invalid executor name.")
+    elif timeout is not None:
+        raise ValueError("Threads cannot be stopped after a timeout.")
 
-    if catch_warnings:
-        with warnings.catch_warnings(record=True) as records:
-            with executor() as pool:
-                result = await asyncio.get_event_loop().run_in_executor(pool, fn)
+    loop = asyncio.get_running_loop()
+    pool = concurrent.futures.ThreadPoolExecutor(1)
 
-        for ww in records:
-            warnings.warn(ww.message, ww.category)
+    try:
+        if catch_warnings:
+            with warnings.catch_warnings(record=True) as records:
+                result = await loop.run_in_executor(pool, fn)
 
-    else:
-        with executor() as pool:
-            result = await asyncio.get_running_loop().run_in_executor(pool, fn)
+            for ww in records:
+                warnings.warn(ww.message, ww.category)
+
+        else:
+            result = await loop.run_in_executor(pool, fn)
+
+    finally:
+        # Do not wait. If the task is cancelled that would block the event loop.
+        pool.shutdown(wait=False)
 
     return result
 

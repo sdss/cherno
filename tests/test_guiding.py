@@ -15,10 +15,12 @@ import re
 from typing import Any
 
 import numpy
+import pandas
 import pytest
 
 import cherno.guider
 from cherno import config
+from cherno.exceptions import ChernoError
 from cherno.guider import Guider
 
 from .simulation import CAMERAS, FakeAstrometryNet
@@ -37,7 +39,7 @@ async def test_images_to_correction(
 ):
     """Extracts the images, cross-matches with Gaia, fits, and applies a correction."""
 
-    async def run_in_executor(fn, *args, executor=None, **kwargs):
+    async def run_in_executor(fn, *args, executor=None, timeout=None, **kwargs):
         return fn(*args, **kwargs)
 
     mocker.patch.object(cherno.guider, "run_in_executor", new=run_in_executor)
@@ -258,3 +260,46 @@ async def test_fast_solution_lost(command, simulate, get_guider):
 
     assert solution.guide_data[0].solve_method == "coordio"
     assert solution.delta_ra == pytest.approx(2.5, abs=0.1)
+
+
+async def test_extraction_processes(command, calibs, simulate, mocker):
+    """The images are extracted in other processes with the current configuration."""
+
+    field = simulate()
+    images = field.write_images()
+
+    # calibs changes the configuration, so this also checks that the processes see it.
+    # Without the correct calibration files the extraction would fail.
+    config["cameras"]["focus_offset"]["gfa1"] = 1234
+
+    astrometry: Any = FakeAstrometryNet(field)
+    guider = Guider("APO", command=command, astrometry=astrometry)
+    check = mocker.patch.object(guider, "try_rapid_solve", side_effect=ChernoError)
+
+    with pytest.raises(ChernoError):
+        await guider.process(command, images)
+
+    check.assert_called_once()
+
+    data = check.call_args.args[1]
+    assert [dd.camera for dd in data] == [f"gfa{ii}" for ii in range(1, 7)]
+    assert data[0].focus_offset == 1234
+
+    local = guider.extractor.process(images[0])
+    pandas.testing.assert_frame_equal(data[0].regions, local.regions)
+
+
+async def test_extraction_timeout(command, calibs, simulate):
+    """If the extraction gets stuck the guider fails instead of hanging."""
+
+    field = simulate()
+    images = field.write_images()
+    config["extraction"]["timeout"] = 0.001
+
+    astrometry: Any = FakeAstrometryNet(field)
+    guider = Guider("APO", command=command, astrometry=astrometry)
+
+    with pytest.raises(ChernoError, match="timed out"):
+        await guider.process(command, images)
+
+    command.send_command.assert_not_called()

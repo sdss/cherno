@@ -34,6 +34,10 @@ async def reprocess(command: ChernoCommandType, mjd: int, frame: int):
         return command.fail("No images found.")
 
     guider = Guider(config["observatory"])
-    await guider.process(command, images, overwrite=True, correct=False)
+
+    try:
+        await guider.process(command, images, overwrite=True, correct=False)
+    finally:
+        guider.close()
 
     return command.finish()
