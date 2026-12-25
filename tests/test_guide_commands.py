@@ -214,21 +214,45 @@ async def test_dynamic_exposure_time(
     assert actor.state.exposure_time == expected
 
 
+RADEC = [1.0, 0, 0, 0, 0]
+ROTATOR = [1.0, 0, 20.0, 0, 0]
+
+
 @pytest.mark.parametrize("observatory", ["LCO"], indirect=True)
 @pytest.mark.parametrize(
-    "correction,waits",
-    [([1.0, 0, 0, 0, 0], True), ([0.0] * 5, False), ([1.0, 0, 20.0, 0, 0], False)],
-    ids=["radec", "none", "rotator"],
+    "correction,wait,expected",
+    [
+        (RADEC, 5, 5.0),
+        (ROTATOR, 5, 12.0),  # The minimum after a rotation
+        ([0, 0, -20.0, 0, 0], 5, 12.0),
+        (ROTATOR, 20, 20.0),
+        (ROTATOR, 0, None),
+        ([0.0] * 5, 5, None),
+    ],
 )
-async def test_lco_wait(actor, guider, expose, solution, mocker, correction, waits):
-    """At LCO wait after a correction, except if it included the rotator."""
+async def test_lco_wait(
+    actor, guider, expose, solution, mocker, correction, wait, expected
+):
+    """At LCO wait after a correction, and longer if it included the rotator."""
 
     sleep = mocker.patch.object(cherno.actor.commands.guide.asyncio, "sleep")
     solution.correction_applied = correction
 
+    command = await actor.invoke_mock_command(f"guide --no-continuous -w {wait}")
+
+    assert command.status.did_succeed
+    waits = [call.args[0] for call in sleep.await_args_list if call.args[0] >= 5]
+    assert waits == ([] if expected is None else [expected])
+
+
+@pytest.mark.parametrize("observatory", ["APO"], indirect=True)
+async def test_apo_does_not_wait(actor, guider, expose, solution, mocker):
+    sleep = mocker.patch.object(cherno.actor.commands.guide.asyncio, "sleep")
+    solution.correction_applied = ROTATOR
+
     await actor.invoke_mock_command("guide --no-continuous -w 12")
 
-    assert (mocker.call(12.0) in sleep.await_args_list) is waits
+    assert mocker.call(12.0) not in sleep.await_args_list
 
 
 async def test_acquire(actor, guider, expose):

@@ -7,12 +7,13 @@
 * [#39](https://github.com/sdss/cherno/pull/39): Extract the images in a persistent pool of six processes instead of creating a new pool for each image. Add `extraction.timeout` to the configuration (30 seconds by default). If the extraction takes longer, or a process dies, the command fails and the pool is replaced.
 * [#40](https://github.com/sdss/cherno/pull/40): Query the Gaia database, and fit the pointing with those sources, in a different process so that a slow or unresponsive database does not block the actor. Add `guider.gaia_timeout` to the configuration (20 seconds by default). Queries for several cameras now run at the same time.
 * [#41](https://github.com/sdss/cherno/pull/41): Add `guider.astrometry_net_timeout` to the configuration (90 seconds by default). If `solve-field` takes longer it is killed and the exposure continues without that camera, or using Gaia. It is also killed if the command is cancelled; before it kept running.
-* [#42](https://github.com/sdss/cherno/pull/42): Add `guider.tcc_timeout` to the configuration (20 seconds by default). It is the maximum time to wait for each correction sent to the telescope. Corrections that time out are not sent again. After `guider.max_tcc_timeouts` consecutive exposures with timeouts (3 by default) the guide loop fails.
+* [#42](https://github.com/sdss/cherno/pull/42): Add `guider.tcc_timeout` to the configuration (20 seconds by default, 40 at LCO). It is the maximum time to wait for each correction sent to the telescope. Corrections that time out are not sent again. After `guider.max_tcc_timeouts` consecutive exposures with timeouts (3 by default) the guide loop fails.
 * Support Python 3.13 to 3.15. The version pins required by CentOS 7 now only apply to Python 3.12 and older.
 
 ### 🔧 Fixed
 
 * [#39](https://github.com/sdss/cherno/pull/39): Fix a deadlock that froze the actor during the extraction, usually in the first exposure of a `guide` or `acquire` command, with Python 3.12.8 and newer. The processes are not forked anymore, and the ones used by the previous command are stopped explicitly.
+* At LCO, wait after corrections that include a rotation, for at least `guider.rot_min_wait` seconds (12 by default at LCO). The `lcotcc` can report that a rotation is done before the rotator moves, so the next exposure was taken during the rotation and the correction was often applied twice.
 * Fix plotting of the SExtractor regions with recent versions of `matplotlib`.
 * Fix `get-scale` when sigma-clipping does not return a full mask.
 * Do not report `NON_IDLE` as a guider status name in Python 3.10.

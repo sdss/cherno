@@ -94,7 +94,8 @@ def get_guide_common_params(continuous: bool = True, full: bool = False):
             type=float,
             default=15 if config["observatory"] == "LCO" else None,
             show_default=True,
-            help="Time to wait between iterations. Only applies to LCO.",
+            help="Time to wait between iterations. Only applies to LCO. After a "
+            "rotation the wait is at least guider.rot_min_wait. 0 disables it.",
         ),
         click.Option(
             ["--mode"],
@@ -258,19 +259,15 @@ def get_callback(
                 command.info(f"Exposure time updated to {new_exposure_time:.1f} s.")
 
         if command.actor.observatory == "LCO":
-            rot_correction = ast_solution.correction_applied[2]
-            if abs(rot_correction) > 0:
-                # Do not add a delay if we applied a rotator correction. The
-                # rotator blocks until done, which means the RA/Dec corrections
-                # will probably have converged as well.
-                pass
-            elif (
-                any(ast_solution.correction_applied)
-                and params.wait is not None
-                and params.wait > 0.0
-            ):
-                command.debug(f"Waiting {params.wait:.1f} s for corrections.")
-                await asyncio.sleep(params.wait)
+            wait = params.wait or 0.0
+            if wait > 0.0 and abs(ast_solution.correction_applied[2]) > 0:
+                # The lcotcc can report that a rotation is done before the rotator
+                # starts to move (sdss/lcoTCC#2). Wait long enough for it to finish.
+                wait = max(wait, config["guider"].get("rot_min_wait", 0.0))
+
+            if wait > 0.0 and any(ast_solution.correction_applied):
+                command.debug(f"Waiting {wait:.1f} s for corrections.")
+                await asyncio.sleep(wait)
 
         return ast_solution
 
