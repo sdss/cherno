@@ -43,7 +43,7 @@ from coordio.utils import radec2wokxy
 
 from cherno import config, log
 from cherno.astrometry import AstrometryNet
-from cherno.exceptions import ChernoError
+from cherno.exceptions import ChernoError, CorrectionTimeoutError
 from cherno.extraction import Extraction, ExtractionData, PathLike, apply_calibs
 from cherno.lcotcc import apply_correction_lco
 from cherno.maskbits import GuiderStatus
@@ -241,6 +241,9 @@ class Guider:
 
         # reference to solve pointing instance, initialize to None
         self.solve_pointing: SolvePointing | None = None
+
+        # Consecutive exposures in which the telescope did not reply to a correction.
+        self.n_tcc_timeouts: int = 0
 
         # To cache Gaia sources.
         self._gaia_sources: dict = {}
@@ -1056,14 +1059,51 @@ class Guider:
         self.command.info("Applying corrections.")
 
         if self.observatory == "APO":
-            await self._correct_apo(data, full=full, apply_focus=apply_focus)
+            timed_out = await self._correct_apo(
+                data,
+                full=full,
+                apply_focus=apply_focus,
+            )
         else:
-            await self._correct_lco(
+            timed_out = await self._correct_lco(
                 data,
                 full=full,
                 wait_for_correction=wait_for_correction,
                 apply_focus=apply_focus,
             )
+
+        self._check_tcc_timeouts(timed_out, any(data.correction_applied))
+
+    def _check_tcc_timeouts(self, timed_out: bool, did_correct: bool):
+        """Fails after several consecutive exposures with timeouts.
+
+        Exposures in which no correction was needed, or in which the telescope rejected
+        it, do not change the count.
+
+        """
+
+        if not timed_out:
+            if did_correct:
+                self.n_tcc_timeouts = 0
+            return
+
+        self.n_tcc_timeouts += 1
+        max_timeouts = config["guider"].get("max_tcc_timeouts", 3)
+
+        message = f"{self.n_tcc_timeouts} consecutive timeouts applying corrections."
+        if self.n_tcc_timeouts >= max_timeouts:
+            raise ChernoError(message)
+
+        self.command.warning(f"{message} The guider will stop after {max_timeouts}.")
+
+    async def _catch_timeout(self, coro: Coroutine[Any, Any, Any]) -> tuple[Any, bool]:
+        """Awaits a correction. Returns what was applied and whether it timed out."""
+
+        try:
+            return await coro, False
+        except CorrectionTimeoutError as err:
+            self.command.error(str(err))
+            return err.correction_applied, True
 
     async def _correct_apo(
         self,
@@ -1071,7 +1111,7 @@ class Guider:
         full: bool = False,
         apply_focus: bool = True,
     ):
-        """Apply corrections at APO."""
+        """Apply corrections at APO. Returns `True` if any of them timed out."""
 
         actor_state = self.command.actor.state
 
@@ -1112,8 +1152,12 @@ class Guider:
             self.command.warning("Focus fit poorly constrained. Not correcting focus.")
 
         self.command.actor.state.set_status(GuiderStatus.CORRECTING, mode="add")
-        applied_corrections: Any = await asyncio.gather(*correct_tasks)
+        results = await asyncio.gather(
+            *[self._catch_timeout(task) for task in correct_tasks]
+        )
         self.command.actor.state.set_status(GuiderStatus.CORRECTING, mode="remove")
+
+        applied_corrections = [applied for applied, _ in results]
 
         data.correction_applied[:4] = applied_corrections[0]
         if do_focus:
@@ -1127,6 +1171,8 @@ class Guider:
             correction_applied=data.correction_applied,
         )
 
+        return any(timed_out for _, timed_out in results)
+
     async def _correct_lco(
         self,
         data: AstrometricSolution,
@@ -1134,9 +1180,10 @@ class Guider:
         wait_for_correction: bool = True,
         apply_focus: bool = True,
     ):
-        """Apply corrections at LCO"""
+        """Apply corrections at LCO. Returns `True` if they timed out."""
 
         do_focus: bool = False
+        timed_out: bool = False
 
         enabled_axes = self.command.actor.state.enabled_axes
 
@@ -1155,14 +1202,16 @@ class Guider:
         self.command.actor.state.set_status(GuiderStatus.CORRECTING, mode="add")
 
         try:
-            applied_corrections: Any = await apply_correction_lco(
-                self.command,
-                self.pids,
-                delta_radec=(data.delta_ra, data.delta_dec),
-                delta_rot=data.delta_rot if data.fit_mode == "full" else None,
-                delta_focus=data.delta_focus if do_focus else None,
-                full=full,
-                wait_for_correction=wait_for_correction,
+            applied_corrections, timed_out = await self._catch_timeout(
+                apply_correction_lco(
+                    self.command,
+                    self.pids,
+                    delta_radec=(data.delta_ra, data.delta_dec),
+                    delta_rot=data.delta_rot if data.fit_mode == "full" else None,
+                    delta_focus=data.delta_focus if do_focus else None,
+                    full=full,
+                    wait_for_correction=wait_for_correction,
+                )
             )
         except ChernoError as err:
             self.command.warning(f"Failed applying correction: {err}")
@@ -1177,6 +1226,8 @@ class Guider:
             did_correct=any(data.correction_applied),
             correction_applied=data.correction_applied,
         )
+
+        return timed_out
 
     async def _astrometry_one(self, ext_data: ExtractionData):
         if config["guider"]["astrometry_net_use_all_regions"]:

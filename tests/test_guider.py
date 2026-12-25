@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import pathlib
 from types import SimpleNamespace
@@ -578,6 +579,96 @@ class TestCorrect:
         ]
         assert solution.correction_applied == pytest.approx([-1, 2, -10, 0, 30])
         assert actor.state.status == GuiderStatus.EXPOSING
+
+    @pytest.fixture()
+    def timeouts(self, command):
+        """The telescope does not reply to commands that include these strings."""
+
+        config["guider"]["tcc_timeout"] = 0.02
+        done = command.send_command.return_value
+        timeouts: list[str] = []
+
+        async def send_command(target: str, command_string: str):
+            if any(string in command_string for string in timeouts):
+                await asyncio.sleep(100)
+            return done
+
+        command.send_command.side_effect = send_command
+
+        return timeouts
+
+    @pytest.mark.parametrize(
+        "observatory,string,applied",
+        [
+            ("APO", "offset arc", [0, 0, 0, 0, 30]),
+            ("APO", "offset guide", [-1, 2, 0, 0, 30]),
+            ("APO", "set focus", [-1, 2, -10, 0, 0]),
+            ("LCO", "guideoffset", [0, 0, 0, 0, 0]),
+        ],
+        indirect=["observatory"],
+    )
+    async def test_timeouts(
+        self, actor, command, guider, solution, timeouts, string, applied
+    ):
+        """The guider fails after three consecutive exposures with timeouts."""
+
+        timeouts.append(string)
+
+        for ii in range(2):
+            await guider.correct(solution, full=True)
+
+            # The other corrections are applied.
+            assert solution.correction_applied == pytest.approx(applied)
+            assert command.replies.get("did_correct") is any(applied)
+            assert actor.state.status == GuiderStatus.EXPOSING
+
+            messages = str(get_messages(command))
+            assert "It may have been applied." in messages
+            assert f"{ii + 1} consecutive timeouts" in messages
+
+        with pytest.raises(ChernoError, match="3 consecutive timeouts"):
+            await guider.correct(solution, full=True)
+
+        assert actor.state.status == GuiderStatus.EXPOSING
+
+        # Each correction was sent only once per exposure.
+        calls = [call.args[1] for call in command.send_command.call_args_list]
+        assert sum(string in call for call in calls) == 3
+
+    async def test_timeouts_same_exposure(self, command, guider, solution, timeouts):
+        """Several timeouts in one exposure count as one."""
+
+        timeouts += ["offset arc", "set focus"]
+        await guider.correct(solution, full=True)
+
+        assert guider.n_tcc_timeouts == 1
+
+    async def test_timeouts_reset(self, command, guider, solution, timeouts):
+        """Only a confirmed correction resets the number of timeouts."""
+
+        config["guider"]["max_tcc_timeouts"] = 4
+
+        timeouts[:] = ["offset", "focus"]
+        await guider.correct(solution, full=True)
+        await guider.correct(solution, full=True)
+        assert guider.n_tcc_timeouts == 2
+
+        # The telescope rejects the corrections.
+        timeouts.clear()
+        command.send_command.return_value.status.did_fail = True
+        solution.correction_applied = [0.0] * 5
+        await guider.correct(solution, full=True)
+        assert guider.n_tcc_timeouts == 2
+
+        command.send_command.return_value.status.did_fail = False
+        await guider.correct(solution, full=True)
+        assert guider.n_tcc_timeouts == 0
+
+        timeouts[:] = ["offset", "focus"]
+        for _ in range(3):
+            await guider.correct(solution, full=True)
+        with pytest.raises(ChernoError, match="4 consecutive timeouts"):
+            await guider.correct(solution, full=True)
 
     async def test_large_rotation(self, command, guider, solution):
         """Large rotator corrections are applied alone."""

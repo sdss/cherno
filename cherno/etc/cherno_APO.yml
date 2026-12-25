@@ -126,6 +126,8 @@ guider:
   plot_rms: false
   max_delta_scale_ppm: 1000
   max_fit_rms: 2
+  tcc_timeout: 20
+  max_tcc_timeouts: 3
 
 extraction:
   output_dir: ./extraction
