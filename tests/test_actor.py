@@ -337,10 +337,6 @@ class TestSet:
         await run("set cameras focus gfa3 gfa4")
         assert actor.state.focus_cameras == ["gfa3", "gfa4"]
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason='#32: "set cameras guide gfa1" sets enabled_cameras to [guide, gfa1].',
-    )
     @pytest.mark.parametrize("group", ["guide", "focus"])
     async def test_cameras_group_keeps_enabled(self, actor, run, group: str):
         enabled = actor.state.enabled_cameras.copy()

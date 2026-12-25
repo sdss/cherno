@@ -96,12 +96,13 @@ async def set(command: ChernoCommandType, options: tuple[str, ...]):
                 return command.fail("Invalid number of parameters")
             command.actor.state.guide_cameras = list(options[2:])
 
-        if options[1] == "focus":
+        elif options[1] == "focus":
             if len(options) < 3:
                 return command.fail("Invalid number of parameters")
             command.actor.state.focus_cameras = list(options[2:])
 
-        command.actor.state.enabled_cameras = list(options[1:])
+        else:
+            command.actor.state.enabled_cameras = list(options[1:])
 
     elif options[0] == "odds":
         if len(options) != 2:
