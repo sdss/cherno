@@ -331,11 +331,6 @@ class TestGetNum:
 
         assert Exposer(command)._get_num(["gfa1"]) == 11
 
-    @pytest.mark.xfail(
-        raises=ValueError,
-        strict=True,
-        reason="#35: _get_num fails if the directory exists but has no images.",
-    )
     async def test_empty_directory(self, command, path):
         path.mkdir()
 

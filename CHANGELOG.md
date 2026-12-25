@@ -15,6 +15,7 @@
 * [#32](https://github.com/sdss/cherno/issues/32): Do not overwrite the enabled cameras with `set cameras guide` and `set cameras focus`.
 * [#33](https://github.com/sdss/cherno/issues/33): Fix `config set --cast bool`, which set any value, including `False`, to `True`, and `--cast list`, which now expects a comma-separated list. Values that are not a valid boolean are rejected.
 * [#34](https://github.com/sdss/cherno/issues/34): Do not fail to expose at APO when the status of some or all the FFS petals is unknown.
+* [#35](https://github.com/sdss/cherno/issues/35): Do not fail to expose if the directory for the current SJD exists but does not have GFA images.
 * [#39](https://github.com/sdss/cherno/pull/39): Fix a deadlock that froze the actor during the extraction, usually in the first exposure of a `guide` or `acquire` command, with Python 3.12.8 and newer. The processes are not forked anymore, and the ones used by the previous command are stopped explicitly.
 * At LCO, wait after corrections that include a rotation, for at least `guider.rot_min_wait` seconds (12 by default at LCO). The `lcotcc` can report that a rotation is done before the rotator moves, so the next exposure was taken during the rotation and the correction was often applied twice.
 * Fix plotting of the SExtractor regions with recent versions of `matplotlib`.
