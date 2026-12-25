@@ -17,7 +17,7 @@
 ### ⚙️ Engineering
 
 * Add `AGENTS.md`.
-* Add tests for the actor commands, extraction, and guider, and a workflow to run them in Python 3.10 to 3.15.
+* Add a test suite that covers extraction, centroiding, the astrometric solution, guiding (including the closed loop), and the actor commands at both observatories using simulated GFA images, and a workflow to run it in Python 3.10 to 3.15.
 * Type check with `ty` and set the `ruff` target version to Python 3.10.
 * Remove unused dependencies `tables`, `numexpr`, `doc8`, and `coverage`.
 

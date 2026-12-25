@@ -21,7 +21,9 @@ Keep changes small, correct, and consistent with the existing architecture. Pref
 - `cherno/actor/exposer.py` — The exposure loop.
 - `cherno/actor/commands/` — Actor commands, one module per command. New modules must be imported in `cherno/actor/__init__.py`.
 - `cherno/etc/` — Configuration files for each site (`cherno_APO.yml`, `cherno_LCO.yml`), astrometry.net configuration, and the JSON schema of the actor keywords (`schema.json`).
-- `tests/` — `pytest` tests. `tests/conftest.py` defines an `actor` fixture with mocked connections.
+- `tests/` — `pytest` tests.
+  - `tests/simulation.py` — Simulated GFA images with a known pointing, scale, and focus (`SimulatedField`), and a replacement for astrometry.net (`FakeAstrometryNet`).
+  - `tests/conftest.py` — Fixtures: `actor` (mocked Tron connection), `command`, `simulate`, `get_guider`, and `observatory`, which can be parametrized to run a test at APO and LCO.
 - `docs/sphinx/` — Sphinx documentation.
 - `pyproject.toml` — Package configuration, dependencies, and `ruff`, `ty`, and `pytest` settings. Dependencies are managed with `uv` (`uv.lock`).
 
@@ -35,8 +37,10 @@ Keep changes small, correct, and consistent with the existing architecture. Pref
 - Do not block the event loop. Run blocking or CPU-heavy work (for example extraction or cross-matching) in an executor.
 - Functions that run in a process executor cannot access the actor or its state. Create the executors with `cherno.utils.run_in_executor` or `get_mp_context` so that the processes see the current configuration.
 - Avoid unrelated refactors or broad cleanup in the same patch.
-- Add or update tests for any bug fix or feature change that affects runtime behaviour. Use simulated images and the `actor` fixture. Tests must not require Tron, the cameras, the Gaia database, or astrometry.net.
+- Add or update tests for any bug fix or feature change that affects runtime behaviour. Use the simulated images in `tests/simulation.py` and the fixtures in `tests/conftest.py`. Tests must not require Tron, the cameras, the Gaia database, or astrometry.net.
 - New and changed code should aim for full test coverage. This is not a blocking requirement, but uncovered lines in a change should be the exception, and the overall coverage should not decrease.
+- Tests that affect the corrections must compare with the known truth of the simulation, including the sign, and run at both observatories.
+- Known bugs are marked with a strict `xfail` and a reason that includes the issue number. When fixing one, remove the mark. Do not change the expected values of a test to make it pass without calling it out.
 - Keep tests fast and independent of each other.
 - Match the surrounding style and naming conventions of the file being edited.
 - New Python files start with the same header as the existing files, followed by `from __future__ import annotations`.
@@ -86,12 +90,12 @@ Keep changes small, correct, and consistent with the existing architecture. Pref
 
 Run the smallest relevant validation for the scope of the change. Typical commands:
 
-- `uv run pytest tests/`
+- `uv run pytest tests/` (add `-n auto` to run the full suite in parallel)
 - `uv run ruff check cherno/ tests/`
 - `uv run ruff format --check cherno/ tests/`
 - `uv run ty check`
 
-The guider tests need the `coordio` calibrations. Set `$WOKCALIB_DIR` to `apo/wok_calibs/sloanFlatCMM` in a checkout of [fps_calibrations](https://github.com/sdss/fps_calibrations). Without it those tests are skipped; mention it when that happens.
+The guider tests need the `coordio` calibrations. Set `$WOKCALIB_DIR` to the colon-separated paths to `apo/wok_calibs/sloanFlatCMM` and `lco/wok_calibs/duPontFlatCMM` in a checkout of [fps_calibrations](https://github.com/sdss/fps_calibrations). Without them those tests are skipped; mention it when that happens.
 
 For changes that affect dependencies or language features, also test the oldest and newest supported versions in a separate environment, for example `UV_PROJECT_ENVIRONMENT=/tmp/cherno-3.10 uv run -p 3.10 pytest tests/`.
 
