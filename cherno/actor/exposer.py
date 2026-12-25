@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
 import re
 from glob import glob
@@ -329,8 +330,8 @@ class Exposer:
             self.command.warning("Exposer: no callback defined.")
             return
 
-        if asyncio.iscoroutinefunction(callback) or (
-            hasattr(callback, "func") and asyncio.iscoroutinefunction(callback.func)
+        if inspect.iscoroutinefunction(callback) or (
+            hasattr(callback, "func") and inspect.iscoroutinefunction(callback.func)
         ):
             task = asyncio.create_task(callback(self.command, filenames))
         else:

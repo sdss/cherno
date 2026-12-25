@@ -29,6 +29,7 @@ from astropy.table import Table
 from astropy.wcs import WCS, FITSFixedWarning
 from simple_pid.pid import PID
 
+import coordio.guide
 from clu.command import FakeCommand
 from coordio import calibration, defaults
 from coordio.astrometry import AstrometryNet
@@ -40,6 +41,7 @@ from coordio.guide import (
     gfa_to_radec,
     radec_to_gfa,
 )
+from coordio.utils import radec2wokxy
 
 from cherno import config, log
 from cherno.exceptions import ChernoError
@@ -64,6 +66,25 @@ warnings.filterwarnings(
 warnings.filterwarnings("ignore", category=RuntimeWarning)
 
 __all__ = ["Guider", "GuideData", "AstrometricSolution", "AxesPID"]
+
+
+def _radec2wokxy_copy(*args, **kwargs):
+    """Calls ``radec2wokxy`` with copies of the input arrays."""
+
+    args = [numpy.array(aa) if isinstance(aa, numpy.ndarray) else aa for aa in args]
+    for key, value in kwargs.items():
+        if isinstance(value, numpy.ndarray):
+            kwargs[key] = numpy.array(value)
+
+    return radec2wokxy(*args, **kwargs)
+
+
+# coordio<=1.19.0 modifies in place the arrays that SolvePointing passes to
+# radec2wokxy. With pandas>=3 those arrays are read-only and the solution fails.
+# This can be removed once it is fixed in coordio.
+if int(pandas.__version__.split(".")[0]) >= 3:
+    # The wrapper accepts any arguments so its signature does not match exactly.
+    coordio.guide.radec2wokxy = _radec2wokxy_copy  # ty: ignore[invalid-assignment]
 
 
 @dataclass
@@ -448,7 +469,7 @@ class Guider:
 
             # Store RMS. This is used to determine acquisition convergence.
             if self.command.actor and rms > 0 and rms < 1:
-                self.command.actor.state.rms_history.append(rms)
+                self.command.actor.state.rms_history.append(float(rms))
 
             if guider_fit.only_radec:
                 ast_solution.fit_mode = "radec"
@@ -544,7 +565,7 @@ class Guider:
         )
 
         # Output focus data in a single keyword, mostly for Boson's benefit.
-        focus_data = [int(exp_no)]
+        focus_data: list[int | float] = [int(exp_no)]
         for d in ast_solution.guide_data:
             if d.extraction_data.fwhm_median > 0 and d.extraction_data.nvalid > 0:
                 focus_data += [
@@ -907,7 +928,7 @@ class Guider:
             assert isinstance(rms_clip, numpy.ma.MaskedArray)
 
             # All the camera fit RMS are within X sigma. Exit.
-            if rms_clip.mask.sum() == 0:
+            if not numpy.ma.getmaskarray(rms_clip).any():
                 break
 
             # Find the camera with the largest fit RMS and remove it. Redo the fit.
@@ -1134,7 +1155,7 @@ class Guider:
 
             astrometry_dir.mkdir(exist_ok=True, parents=True)
         else:
-            astrometry_dir = pathlib.Path(self.astrometry._options["dir"])
+            astrometry_dir = pathlib.Path(str(self.astrometry._options["dir"]))
 
         outfile_root = astrometry_dir / ext_data.path.stem
 

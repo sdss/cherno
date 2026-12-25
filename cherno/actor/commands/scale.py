@@ -72,8 +72,9 @@ async def get_scale(
 
     # Sigma-clip entries with scale outliers.
     sc = SigmaClip(sigma)
-    mask = ~sc(valid[:, 1]).mask
-    valid = valid[mask]
+    clipped = sc(valid[:, 1])
+    assert isinstance(clipped, numpy.ma.MaskedArray)
+    valid = valid[~numpy.ma.getmaskarray(clipped)]
 
     wmean = numpy.average(valid[:, 1], weights=1.0 / valid[:, 0])
 

@@ -32,3 +32,8 @@ jobs:
           uv tool install ruff
           ruff check cherno/ tests/
           ruff format --check cherno/ tests/
+
+      - name: Type check with ty
+        run: |
+          uv sync --frozen
+          uv run ty check

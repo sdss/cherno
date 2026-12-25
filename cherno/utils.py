@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import multiprocessing
 import pathlib
+import sys
 import warnings
 from functools import partial
 
@@ -33,6 +35,23 @@ if TYPE_CHECKING:
 warnings.simplefilter("ignore", category=CoordIOUserWarning)
 
 
+def get_mp_context():
+    """Returns the ``multiprocessing`` context to use for short-lived workers.
+
+    Python 3.14 changed the default start method on Linux from ``fork`` to
+    ``forkserver``. With the latter the workers do not see changes to the
+    configuration done at runtime (e.g., with the ``config set`` command), and
+    need to import all the modules again for each new pool. On Linux we always use
+    ``fork``; on other systems we use the default start method.
+
+    """
+
+    if sys.platform == "linux":
+        return multiprocessing.get_context("fork")
+
+    return multiprocessing.get_context()
+
+
 async def run_in_executor(fn, *args, catch_warnings=False, executor="thread", **kwargs):
     """Runs a function in an executor.
 
@@ -52,7 +71,10 @@ async def run_in_executor(fn, *args, catch_warnings=False, executor="thread", **
     if executor == "thread":
         executor = concurrent.futures.ThreadPoolExecutor
     elif executor == "process":
-        executor = concurrent.futures.ProcessPoolExecutor
+        executor = partial(
+            concurrent.futures.ProcessPoolExecutor,
+            mp_context=get_mp_context(),
+        )
     else:
         raise ValueError("Invalid executor name.")
 
@@ -170,7 +192,7 @@ def focus_fit(
                 ax.scatter(
                     x_cam,
                     y_cam,
-                    marker="o",  # type: ignore
+                    marker="o",
                     edgecolor="None",
                     s=5,
                     label=f"GFA{icam}",

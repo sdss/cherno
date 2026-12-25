@@ -21,7 +21,7 @@ import matplotlib.pyplot as plt
 import numpy
 import pandas
 import seaborn
-import sep
+import sep  # ty: ignore[import-not-found]  # Compiled extension without stubs.
 from astropy.io import fits
 from astropy.stats import SigmaClip, gaussian_sigma_to_fwhm
 from astropy.time import Time, TimeDelta
@@ -30,6 +30,7 @@ from matplotlib.patches import Ellipse
 from coordio.extraction import extract_marginal
 
 from cherno import config
+from cherno.utils import get_mp_context
 
 
 __all__ = ["ExtractionData", "Extraction"]
@@ -209,7 +210,7 @@ class Extraction:
     ) -> list[ExtractionData]:
         n_cpus = n_cpus or multiprocessing.cpu_count()
 
-        with multiprocessing.Pool(n_cpus) as pool:
+        with get_mp_context().Pool(n_cpus) as pool:
             results = pool.map(self.process, images)
 
         return results
@@ -428,7 +429,7 @@ class Extraction:
         ax.scatter(
             regions[xcen_col],
             regions[ycen_col],
-            marker="x",  # type: ignore
+            marker="x",
             s=6,
             c="b",
             linewidths=0.5,
@@ -440,12 +441,12 @@ class Extraction:
                 (region[xcen_col], region[ycen_col]),
                 region[b_col] * 2 * factor,
                 region[a_col] * 2 * factor,
-                region[theta_col] if theta_col else 0.0,
+                angle=region[theta_col] if theta_col else 0.0,
                 facecolor="None",
                 edgecolor="r",
                 linewidth=0.5,
             )
-            ell.set_clip_box(ax.bbox)  # type: ignore
+            ell.set_clip_box(ax.bbox)
             ax.add_patch(ell)
 
         ax.set_xlim(0, data.shape[1] - 1)

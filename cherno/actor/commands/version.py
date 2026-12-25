@@ -33,7 +33,8 @@ async def version(command: ChernoCommandType):
         command.warning("Cannot find astrometry.net version.")
 
     try:
-        from fps_calibrations import get_version
+        # Not a dependency. Only available if it is in the $PYTHONPATH.
+        from fps_calibrations import get_version  # ty: ignore[import-not-found]
 
         command.info(fps_calibrations_version=get_version())
     except ImportError:

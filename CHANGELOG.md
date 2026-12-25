@@ -1,5 +1,27 @@
 # Changelog
 
+## Next release
+
+### ✨ Improved
+
+* Support Python 3.13 to 3.15. The version pins required by CentOS 7 now only apply to Python 3.12 and older.
+* Always use `fork` to start the extraction processes on Linux. Python 3.14 changed the default to `forkserver`, with which changes done with `config set` would not reach those processes.
+
+### 🔧 Fixed
+
+* Fix plotting of the SExtractor regions with recent versions of `matplotlib`.
+* Fix `get-scale` when sigma-clipping does not return a full mask.
+* Do not report `NON_IDLE` as a guider status name in Python 3.10.
+* Fix `SolvePointing` failing with `pandas>=3` because `coordio` modifies read-only arrays.
+
+### ⚙️ Engineering
+
+* Add `AGENTS.md`.
+* Add tests for the actor commands, extraction, and guider, and a workflow to run them in Python 3.10 to 3.15.
+* Type check with `ty` and set the `ruff` target version to Python 3.10.
+* Remove unused dependencies `tables`, `numexpr`, `doc8`, and `coverage`.
+
+
 ## 1.2.2 - April 28, 2026
 
 ### ✨ Improved
