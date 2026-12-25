@@ -4,12 +4,12 @@
 
 ### ✨ Improved
 
+* [#39](https://github.com/sdss/cherno/pull/39): Extract the images in a persistent pool of six processes instead of creating a new pool for each image. Add `extraction.timeout` to the configuration (30 seconds by default). If the extraction takes longer, or a process dies, the command fails and the pool is replaced.
 * Support Python 3.13 to 3.15. The version pins required by CentOS 7 now only apply to Python 3.12 and older.
-* Extract the images in a persistent pool of six processes instead of creating a new pool for each image. Add `extraction.timeout` to the configuration (30 seconds by default). If the extraction takes longer, or a process dies, the command fails and the pool is replaced.
 
 ### 🔧 Fixed
 
-* Fix a deadlock that froze the actor during the extraction, usually in the first exposure of a `guide` or `acquire` command, with Python 3.12.8 and newer. The processes are not forked anymore, and the ones used by the previous command are stopped explicitly.
+* [#39](https://github.com/sdss/cherno/pull/39): Fix a deadlock that froze the actor during the extraction, usually in the first exposure of a `guide` or `acquire` command, with Python 3.12.8 and newer. The processes are not forked anymore, and the ones used by the previous command are stopped explicitly.
 * Fix plotting of the SExtractor regions with recent versions of `matplotlib`.
 * Fix `get-scale` when sigma-clipping does not return a full mask.
 * Do not report `NON_IDLE` as a guider status name in Python 3.10.
