@@ -86,6 +86,25 @@ if int(pandas.__version__.split(".")[0]) >= 3:
     coordio.guide.radec2wokxy = _radec2wokxy_copy  # ty: ignore[invalid-assignment]
 
 
+def _query_gaia(query: str, connection_string: str) -> pandas.DataFrame:
+    """Queries the Gaia database. Runs in a different process."""
+
+    return pandas.read_sql(query, connection_string)
+
+
+def _solve_pointing(solve_pointing: SolvePointing) -> tuple[Any, SolvePointing]:
+    """Queries the Gaia database and fits the pointing. Runs in a different process.
+
+    Returns the fit and the input object, since the one in the main process does not
+    change.
+
+    """
+
+    guider_fit = solve_pointing.solve()
+
+    return guider_fit, solve_pointing
+
+
 @dataclass
 class GuideData:
     """Data from the acquisition process."""
@@ -968,7 +987,7 @@ class Guider:
 
         guide_cameras = self.command.actor.state.guide_cameras
 
-        self.solve_pointing = SolvePointing(
+        solve_pointing = SolvePointing(
             raCen=field_ra,
             decCen=field_dec,
             paCen=field_pa,
@@ -987,14 +1006,23 @@ class Guider:
             if d.camera in wcs_solved:
                 wcs = d.wcs
 
-            self.solve_pointing.add_gimg(
+            solve_pointing.add_gimg(
                 d.path,
                 d.extraction_data.regions.copy(),
                 wcs,
                 d.extraction_data.gain,
             )
 
-        guider_fit = self.solve_pointing.solve()
+        # This queries the database, so it cannot run in the event loop.
+        try:
+            guider_fit, self.solve_pointing = await run_in_executor(
+                _solve_pointing,
+                solve_pointing,
+                executor="process",
+                timeout=config["guider"].get("gaia_timeout", 20),
+            )
+        except ChernoError as err:
+            raise ChernoError(f"Failed fitting the Gaia sources: {err}") from err
 
         for gd in data:
             gfaNum = int(gd.camera.strip("gfa"))
@@ -1326,12 +1354,15 @@ class Guider:
             gaia_stars = self._gaia_sources[(fid, cam_id)]
 
         else:
-            gaia_stars = pandas.read_sql(
+            gaia_stars = await run_in_executor(
+                _query_gaia,
                 f"SELECT * FROM {gaia_table_name} "
                 "WHERE q3c_radial_query(ra, dec, "
                 f"{ccd_centre[0]}, {ccd_centre[1]}, {gaia_search_radius}) AND "
                 f"phot_g_mean_mag < {g_mag}",
                 gaia_connection_string,
+                executor="process",
+                timeout=acq_config.get("gaia_timeout", 20),
             )
             self._gaia_sources[(fid, cam_id)] = gaia_stars
 
