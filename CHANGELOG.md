@@ -4,7 +4,7 @@
 
 ### ✨ Improved
 
-* [#50](https://github.com/sdss/cherno/issues/50): Reduce the integral term of the RA and Dec corrections (`guide_loop.ra.pid.ti` and `guide_loop.dec.pid.ti`) from 0.01 to 0.002 at both sites. The previous value corrected too much.
+* [#54](https://github.com/sdss/cherno/pull/54): Reduce the integral term of the RA and Dec corrections (`guide_loop.ra.pid.ti` and `guide_loop.dec.pid.ti`) from 0.01 to 0.002 at both sites. The previous value corrected too much.
 
 ### 🔧 Fixed
 
