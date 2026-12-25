@@ -14,6 +14,7 @@ Keep changes small, correct, and consistent with the existing architecture. Pref
 - `cherno/__main__.py` — The `cherno` command line interface (`click`), used to start and stop the actor.
 - `cherno/guider.py` — The `Guider` class: astrometric solution, fitting, PID loops, corrections, and `proc-` images.
 - `cherno/extraction.py` — Source extraction and FWHM measurement (`Extraction`, `ExtractionData`).
+- `cherno/astrometry.py` — Runs `solve-field` with a timeout.
 - `cherno/tcc.py`, `cherno/lcotcc.py` — Apply the corrections at APO (`tcc` actor) and LCO (`lcotcc` actor).
 - `cherno/maskbits.py` — Guider and camera status flags.
 - `cherno/utils.py` — Executor helpers and focus fit.

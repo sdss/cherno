@@ -31,7 +31,6 @@ from simple_pid.pid import PID
 import coordio.guide
 from clu.command import FakeCommand
 from coordio import calibration, defaults
-from coordio.astrometry import AstrometryNet
 from coordio.guide import (
     GuiderFit,
     GuiderFitter,
@@ -43,6 +42,7 @@ from coordio.guide import (
 from coordio.utils import radec2wokxy
 
 from cherno import config, log
+from cherno.astrometry import AstrometryNet
 from cherno.exceptions import ChernoError
 from cherno.extraction import Extraction, ExtractionData, PathLike, apply_calibs
 from cherno.lcotcc import apply_correction_lco
@@ -1226,15 +1226,23 @@ class Guider:
         else:
             odds_to_solve = None
 
-        proc = await self.astrometry.run_async(
-            [gfa_xyls_path],
-            stdout=outfile_root.with_suffix(".stdout"),
-            stderr=outfile_root.with_suffix(".stderr"),
-            ra=radec_centre[0],
-            dec=radec_centre[1],
-            odds_to_solve=odds_to_solve,
-            radius=1,
-        )
+        timeout = config["guider"].get("astrometry_net_timeout", 90)
+
+        try:
+            proc = await self.astrometry.run_async(
+                [gfa_xyls_path],
+                stdout=outfile_root.with_suffix(".stdout"),
+                stderr=outfile_root.with_suffix(".stderr"),
+                timeout=timeout,
+                ra=radec_centre[0],
+                dec=radec_centre[1],
+                odds_to_solve=odds_to_solve,
+                radius=1,
+            )
+        except ChernoError as err:
+            # Continue with the other cameras. Ignore the WCS, which may be incomplete.
+            self.command.warning(f"{ext_data.camera}: {err}")
+            return GuideData(ext_data.camera, ext_data, solve_time=timeout)
 
         guide_data = GuideData(ext_data.camera, ext_data, solve_time=proc.elapsed)
 

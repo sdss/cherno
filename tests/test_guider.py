@@ -177,6 +177,32 @@ async def test_astrometry_net_regions(field, guider, use_all: bool):
     assert len(xyls) == field.n_stars - (0 if use_all else 1)
 
 
+async def test_astrometry_net_timeout(command, field, guider, process, mocker):
+    """If astrometry.net times out for a camera the others are used."""
+
+    config["guider"]["astrometry_net_timeout"] = 12
+    run_async = guider.astrometry.run_async
+
+    async def run(files, timeout=None, **kwargs):
+        assert timeout == 12
+        result = await run_async(files, **kwargs)
+        if "gfa1" in files[0].name:
+            # The WCS has been written but it cannot be trusted.
+            assert files[0].with_suffix(".wcs").exists()
+            raise ChernoError("solve-field timed out after 12 seconds.")
+        return result
+
+    mocker.patch.object(guider.astrometry, "run_async", new=run)
+    check_wcs = mocker.spy(guider, "check_wcs")
+    solution = await process(correct=False)
+
+    message = "gfa1: solve-field timed out after 12 seconds."
+    assert message in str(get_messages(command))
+    assert check_wcs.spy_return == [f"gfa{camera}" for camera in CAMERAS[1:]]
+    assert solution.valid_solution
+    assert solution.delta_ra == pytest.approx(0.5, abs=0.05)
+
+
 async def test_gaia_for_unsolved(command, field, guider, process, mocker):
     """If fewer than two cameras solve with astrometry.net, Gaia is used."""
 
