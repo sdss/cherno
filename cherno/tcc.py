@@ -8,11 +8,14 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import asyncio
+
+from typing import TYPE_CHECKING, Any
 
 import numpy
 
-from cherno.exceptions import ChernoError
+from cherno import config
+from cherno.exceptions import ChernoError, CorrectionTimeoutError
 
 
 if TYPE_CHECKING:
@@ -23,6 +26,36 @@ if TYPE_CHECKING:
 
 
 __all__ = ["apply_axes_correction"]
+
+
+async def send_correction(
+    command: ChernoCommandType | FakeCommand,
+    target: str,
+    command_string: str,
+    name: str,
+    correction_applied: list[float] | float = 0.0,
+) -> Any:
+    """Sends a correction to the telescope and waits until it finishes.
+
+    If the telescope does not reply after ``guider.tcc_timeout`` seconds raises a
+    `.CorrectionTimeoutError` with ``correction_applied``. In that case we do not know
+    if the correction was applied, so it must not be sent again.
+
+    """
+
+    timeout = config["guider"].get("tcc_timeout", 20)
+
+    try:
+        return await asyncio.wait_for(
+            command.send_command(target, command_string),
+            timeout,
+        )
+    except asyncio.TimeoutError:
+        raise CorrectionTimeoutError(
+            f"Timed out applying {name} correction after {timeout} seconds. "
+            "It may have been applied.",
+            correction_applied,
+        )
 
 
 async def apply_axes_correction(
@@ -69,9 +102,12 @@ async def apply_axes_correction(
             corr_radec[ax_idx] = corr_ax / 3600
 
         if numpy.any(numpy.abs(corr_radec) > 0):
-            tcc_offset_cmd = await command.send_command(
+            tcc_offset_cmd = await send_correction(
+                command,
                 "tcc",
                 f"offset arc {corr_radec[0]}, {corr_radec[1]} /computed",
+                "RA/Dec",
+                correction_applied,
             )
 
             if tcc_offset_cmd.status.did_fail:
@@ -99,9 +135,12 @@ async def apply_axes_correction(
         corr_rot /= 3600
 
         if numpy.abs(corr_rot) > 0:
-            tcc_offset_cmd = await command.send_command(
+            tcc_offset_cmd = await send_correction(
+                command,
                 "tcc",
                 f"offset guide 0.0, 0.0, {corr_rot} /computed",
+                "rotator",
+                correction_applied,
             )
 
             if tcc_offset_cmd.status.did_fail:
@@ -143,9 +182,11 @@ async def apply_focus_correction(
         command.warning(f"Ignoring large focus correction: {corr_focus:.1f}.")
         return 0.0
 
-    tcc_offset_cmd = await command.send_command(
+    tcc_offset_cmd = await send_correction(
+        command,
         "tcc",
         f"set focus={corr_focus} /incremental",
+        "focus",
     )
 
     if tcc_offset_cmd.status.did_fail:

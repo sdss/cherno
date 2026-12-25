@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 import numpy
 
 from cherno.exceptions import ChernoError
+from cherno.tcc import send_correction
 
 
 if TYPE_CHECKING:
@@ -112,10 +113,13 @@ async def apply_correction_lco(
         or numpy.abs(corr_focus) > 0
     ):
         wait_flag = "" if wait_for_correction is True else "/waittime=0"
-        tcc_offset_cmd = await command.send_command(
+        tcc_offset_cmd = await send_correction(
+            command,
             "lcotcc",
             f"guideoffset {corr_radec[0]},{corr_radec[1]},{corr_rot},{corr_focus} "
             f"{wait_flag}",
+            "guide",
+            correction_applied,
         )
 
         if tcc_offset_cmd.status.did_fail:

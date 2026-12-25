@@ -10,9 +10,15 @@
 
 from __future__ import annotations
 
+import asyncio
+from unittest.mock import MagicMock
+
 import pytest
 
-from cherno.exceptions import ChernoError
+from clu import Command
+
+from cherno import config
+from cherno.exceptions import ChernoError, CorrectionTimeoutError
 from cherno.guider import AxesPID
 from cherno.lcotcc import apply_correction_lco
 from cherno.tcc import apply_axes_correction, apply_focus_correction
@@ -27,6 +33,94 @@ def get_commands(command):
     """Returns the commands sent to other actors."""
 
     return [call.args for call in command.send_command.call_args_list]
+
+
+@pytest.fixture()
+def no_reply(command):
+    """The telescope does not reply to the commands that include one of the strings.
+
+    Returns a function to select the commands, which returns the list where the commands
+    without a reply will be added.
+
+    """
+
+    config["guider"]["tcc_timeout"] = 0.05
+    done = command.send_command.return_value
+
+    def _no_reply(*strings: str):
+        commands: list[Command] = []
+
+        def send_command(target: str, command_string: str):
+            tcc_command = Command(command_string)
+            if any(string in command_string for string in strings):
+                commands.append(tcc_command)
+            else:
+                tcc_command.set_result(done)
+            return tcc_command
+
+        # In the actor send_command() is not a coroutine.
+        command.send_command = MagicMock(side_effect=send_command)
+
+        return commands
+
+    return _no_reply
+
+
+@pytest.mark.parametrize(
+    "string,n_commands,name,applied",
+    [
+        ("offset arc", 1, "RA/Dec", [0.0, 0.0, 0.0, 0.0]),
+        ("offset guide", 2, "rotator", [-3.6, 7.2, 0.0, 0.0]),
+    ],
+)
+async def test_apo_timeout(command, pids, no_reply, string, n_commands, name, applied):
+    """Returns the corrections confirmed before the timeout. Nothing is sent again."""
+
+    no_reply(string)
+
+    with pytest.raises(CorrectionTimeoutError, match=f"Timed out .*{name}") as err:
+        await apply_axes_correction(command, pids, (3.6, -7.2), 36.0, full=True)
+
+    assert err.value.correction_applied == applied
+    assert len(get_commands(command)) == n_commands
+
+
+async def test_apo_focus_timeout(command, pids, no_reply):
+    no_reply("set focus")
+
+    with pytest.raises(CorrectionTimeoutError, match="focus") as err:
+        await apply_focus_correction(command, pids, -100.0)
+
+    assert err.value.correction_applied == 0.0
+    assert len(get_commands(command)) == 1
+
+
+async def test_late_reply(command, pids, no_reply, recwarn):
+    """The telescope can reply after the timeout without causing an error."""
+
+    commands = no_reply("offset arc")
+    with pytest.raises(CorrectionTimeoutError):
+        await apply_axes_correction(command, pids, (3.6, -7.2), full=True)
+
+    # This is what clu does when it receives the replies.
+    (tcc_command,) = commands
+    tcc_command.set_status("RUNNING")
+    tcc_command.set_status("DONE")
+
+    assert len(recwarn) == 0
+
+
+async def test_timeout_disabled(command, pids, no_reply):
+    no_reply("offset arc")
+    config["guider"]["tcc_timeout"] = None
+
+    task = asyncio.create_task(
+        apply_axes_correction(command, pids, (3.6, -7.2), full=True)
+    )
+    await asyncio.sleep(0.2)
+    assert not task.done()
+
+    task.cancel()
 
 
 async def test_apo_radec(command, pids):
@@ -229,6 +323,15 @@ class TestLCO:
             await apply_correction_lco(command, pids, radec, rot, full=True)
 
         assert get_commands(command) == []
+
+    async def test_timeout(self, command, pids, no_reply):
+        no_reply("guideoffset")
+
+        with pytest.raises(CorrectionTimeoutError) as err:
+            await apply_correction_lco(command, pids, (3.6, 3.6), full=True)
+
+        assert err.value.correction_applied == [0.0, 0.0, 0.0, 0.0, 0.0]
+        assert len(get_commands(command)) == 1
 
     async def test_command_fails(self, command, pids):
         command.send_command.return_value.status.did_fail = True

@@ -8,6 +8,8 @@
 # @Last modified by:   Brian Cherinka
 # @Last Modified time: 2017-12-05 12:19:32
 
+from __future__ import annotations
+
 
 class ChernoError(Exception):
     """A custom core Cherno exception"""
@@ -22,6 +24,25 @@ class ExposerError(ChernoError):
     """An error in the `.Exposer` class."""
 
     pass
+
+
+class CorrectionTimeoutError(ChernoError):
+    """The telescope did not reply in time to a correction.
+
+    Parameters
+    ----------
+    message
+        The error message.
+    correction_applied
+        The corrections that were confirmed before the timeout. The one that timed
+        out is not included, but it may have been applied.
+
+    """
+
+    def __init__(self, message: str, correction_applied: list[float] | float = 0.0):
+        self.correction_applied = correction_applied
+
+        super(CorrectionTimeoutError, self).__init__(message)
 
 
 class ChernoNotImplemented(ChernoError):
