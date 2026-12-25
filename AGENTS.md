@@ -23,6 +23,8 @@ Keep changes small, correct, and consistent with the existing architecture. Pref
 - `cherno/etc/` — Configuration files for each site (`cherno_APO.yml`, `cherno_LCO.yml`), astrometry.net configuration, and the JSON schema of the actor keywords (`schema.json`).
 - `tests/` — `pytest` tests.
   - `tests/simulation.py` — Simulated GFA images with a known pointing, scale, and focus (`SimulatedField`), and a replacement for astrometry.net (`FakeAstrometryNet`).
+  - `tests/data/` — Real exposures from APO and LCO, reduced to the tables and headers needed to repeat the fit, and sections of real images. Created with `create_data.py`.
+  - `tests/test_real_data.py` — Repeats real exposures and compares the results with the values measured at the telescope.
   - `tests/conftest.py` — Fixtures: `actor` (mocked Tron connection), `command`, `simulate`, `get_guider`, and `observatory`, which can be parametrized to run a test at APO and LCO.
 - `docs/sphinx/` — Sphinx documentation.
 - `pyproject.toml` — Package configuration, dependencies, and `ruff`, `ty`, and `pytest` settings. Dependencies are managed with `uv` (`uv.lock`).
