@@ -266,10 +266,10 @@ class Exposer:
             return
 
         values = self.actor.models["mcp"]["ffsStatus"].value
-        if len(values) == 0 or all([value is None for value in values]):
+        if len(values) == 0 or any([value is None for value in values]):
             self.command.warning("FFS status unknown.")
 
-        if not all([int(ss) == 10 for ss in values]):
+        if not all([int(ss) == 10 for ss in values if ss is not None]):
             self.command.warning("FFS petals are not open.")
 
     def _get_num(self, names: list[str]) -> int:

@@ -284,31 +284,23 @@ async def test_non_blocking_callback(exposer):
 
 
 @pytest.mark.parametrize(
-    "values,warning",
+    "values,warnings",
     [
-        (["10"] * 8, None),
-        (["10"] * 7 + ["01"], "FFS petals are not open"),
-        ([], "FFS status unknown"),
-        pytest.param(
-            [None] * 8,
-            "FFS status unknown",
-            marks=pytest.mark.xfail(
-                raises=TypeError,
-                strict=True,
-                reason="#34: _check_ffs tries to convert the None values to integers.",
-            ),
-        ),
+        (["10"] * 8, []),
+        (["10"] * 7 + ["01"], ["FFS petals are not open."]),
+        ([], ["FFS status unknown."]),
+        ([None] * 8, ["FFS status unknown."]),
+        (["10"] * 7 + [None], ["FFS status unknown."]),
+        (["01"] * 7 + [None], ["FFS status unknown.", "FFS petals are not open."]),
     ],
 )
-async def test_check_ffs(actor, command, exposer, values, warning):
+async def test_check_ffs(actor, command, exposer, values, warnings):
     actor.models["mcp"]["ffsStatus"].value = values
     exposer._check_ffs()
 
     messages = [str(reply.message) for reply in command.replies if reply.message]
-    if warning is None:
-        assert messages == []
-    else:
-        assert any(warning in message for message in messages)
+    assert len(messages) == len(warnings)
+    assert all(warn in message for warn, message in zip(warnings, messages))
 
 
 @pytest.mark.parametrize("observatory", ["LCO"], indirect=True)
