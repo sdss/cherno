@@ -144,7 +144,7 @@ def get_guider(observatory: str, command, mocker):
 
     """
 
-    async def run_in_executor(fn, *args, executor=None, **kwargs):
+    async def run_in_executor(fn, *args, executor=None, timeout=None, **kwargs):
         return fn(*args, **kwargs)
 
     guiders: list[Guider] = []

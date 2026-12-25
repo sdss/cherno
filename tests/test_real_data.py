@@ -163,7 +163,7 @@ def process(observatory: str, command, tmp_path: pathlib.Path, mocker):
     if observatory not in calibration.gfaCoords.index.get_level_values(0):
         pytest.skip(f"$WOKCALIB_DIR does not include calibrations for {observatory}.")
 
-    async def run_in_executor(fn, *args, executor=None, **kwargs):
+    async def run_in_executor(fn, *args, executor=None, timeout=None, **kwargs):
         return fn(*args, **kwargs)
 
     mocker.patch.object(cherno.guider, "run_in_executor", new=run_in_executor)

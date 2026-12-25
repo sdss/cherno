@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import pathlib
+import pickle
 
 import numpy
 import pandas
@@ -24,6 +25,7 @@ from cherno.extraction import (
     apply_calibs,
     calculate_fwhm_from_ellipse,
 )
+from cherno.utils import set_worker_config
 
 from .simulation import (
     AXIS_RATIO,
@@ -388,4 +390,8 @@ def test_multiprocess(mocker):
     pool.return_value.__enter__.return_value.map = lambda func, images: images
 
     assert Extraction("APO").multiprocess(["a", "b"], n_cpus=2) == ["a", "b"]
-    pool.assert_called_once_with(2)
+    assert pool.call_args.args == (2,)
+
+    # The processes use the current configuration.
+    assert pool.call_args.kwargs["initializer"] is set_worker_config
+    assert pickle.loads(*pool.call_args.kwargs["initargs"]) == cherno.config

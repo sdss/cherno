@@ -11,10 +11,14 @@
 from __future__ import annotations
 
 import asyncio
-import multiprocessing
 import os
 import pathlib
+import pickle
+import signal
+import subprocess
 import sys
+import threading
+import time
 import warnings
 from functools import partial
 from types import SimpleNamespace
@@ -27,8 +31,16 @@ import pytest
 from click.testing import CliRunner
 
 import cherno.__main__
+from cherno import config
 from cherno.exceptions import ChernoError, ChernoNotImplemented
-from cherno.utils import focus_fit, get_mp_context, run_in_executor
+from cherno.utils import (
+    WorkerPool,
+    _run_in_worker,
+    exit_with_parent,
+    focus_fit,
+    get_mp_context,
+    run_in_executor,
+)
 
 
 # Focus offsets similar to those at APO.
@@ -112,14 +124,10 @@ def test_focus_fit_plot(tmp_path: pathlib.Path):
     assert (tmp_path / "test.pdf").exists()
 
 
-@pytest.mark.parametrize(
-    "platform,method",
-    [("linux", "fork"), ("darwin", multiprocessing.get_start_method())],
-)
-def test_get_mp_context(platform: str, method: str, mocker):
-    mocker.patch.object(sys, "platform", platform)
+def test_get_mp_context():
+    """The processes cannot be forked because that can cause a deadlock. See #38."""
 
-    assert get_mp_context().get_start_method() == method
+    assert get_mp_context().get_start_method() == "spawn"
 
 
 @pytest.mark.parametrize("executor", ["thread", "process"])
@@ -136,6 +144,9 @@ async def test_run_in_executor_errors():
     with pytest.raises(ZeroDivisionError):
         await run_in_executor(divmod, 1, 0)
 
+    with pytest.raises(ValueError, match="cannot be stopped"):
+        await run_in_executor(divmod, 1, 1, timeout=1)
+
 
 async def test_run_in_executor_warnings():
     def func():
@@ -144,6 +155,225 @@ async def test_run_in_executor_warnings():
 
     with pytest.warns(UserWarning, match="A warning"):
         assert await run_in_executor(func, catch_warnings=True) == 1
+
+
+async def test_run_in_executor_cancel_thread():
+    """The event loop does not wait for the thread if the task is cancelled."""
+
+    event = threading.Event()
+    task = asyncio.create_task(run_in_executor(event.wait, 10))
+    await asyncio.sleep(0.1)
+
+    start = time.time()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    event.set()
+    assert time.time() - start < 5
+
+
+# These functions run in the processes of the pool so they need to be in the module.
+
+
+def get_value(key: str):
+    return os.getpid(), config[key]
+
+
+def issue_warning(message: str):
+    warnings.warn(message, UserWarning)
+    return 1
+
+
+def sleep_and_get_pid(delay: float):
+    time.sleep(delay)
+    return os.getpid()
+
+
+def raise_timeout():
+    raise TimeoutError("from the function")
+
+
+@pytest.fixture()
+async def pool():
+    pool = WorkerPool(2)
+    yield pool
+    pool.close()
+
+
+async def test_pool_is_reused(pool: WorkerPool):
+    """The processes are reused and see the changes to the configuration."""
+
+    config["test"] = {"value": 1}
+    pid, value = await pool.run(partial(get_value, "test"))
+    assert pid != os.getpid()
+    assert value == {"value": 1}
+
+    config["test"]["value"] = 2
+    results = [await pool.run(partial(get_value, "test")) for _ in range(5)]
+
+    assert all(value == {"value": 2} for _, value in results)
+    assert len({pid, *[pid for pid, _ in results]}) <= 2
+
+
+async def test_pool_errors(pool: WorkerPool):
+    """An error in the function does not replace the processes."""
+
+    pid = await pool.run(partial(sleep_and_get_pid, 0))
+    executor = pool._executor
+
+    with pytest.raises(ZeroDivisionError):
+        await pool.run(partial(divmod, 1, 0))
+
+    with pytest.raises(TimeoutError, match="from the function"):
+        await pool.run(raise_timeout, timeout=30)
+
+    assert pool._executor is executor
+    os.kill(pid, 0)  # Fails if the process does not exist.
+
+
+async def test_pool_warnings(pool: WorkerPool):
+    """Warnings are reissued every time, even if they are the same."""
+
+    for _ in range(2):
+        with pytest.warns(UserWarning, match="From the process") as records:
+            assert await pool.run(partial(issue_warning, "From the process")) == 1
+
+        assert len(records) == 1
+        assert records[0].filename == __file__
+
+
+async def test_pool_timeout(pool: WorkerPool):
+    """A stuck process does not block the event loop and the pool recovers."""
+
+    old_pid = await pool.run(partial(sleep_and_get_pid, 0))
+    assert pool._executor
+    processes = list(pool._executor._processes.values())
+
+    max_lag = 0.0
+
+    async def measure_lag():
+        nonlocal max_lag
+        while True:
+            start = time.time()
+            await asyncio.sleep(0.01)
+            max_lag = max(max_lag, time.time() - start)
+
+    lag_task = asyncio.create_task(measure_lag())
+
+    results = await asyncio.gather(
+        pool.run(partial(sleep_and_get_pid, 1000), timeout=1),
+        pool.run(partial(sleep_and_get_pid, 1000)),
+        return_exceptions=True,
+    )
+    lag_task.cancel()
+
+    assert isinstance(results[0], ChernoError) and "timed out" in str(results[0])
+    assert isinstance(results[1], ChernoError) and "died" in str(results[1])
+    assert max_lag < 1
+
+    assert await pool.run(partial(sleep_and_get_pid, 0)) != old_pid
+
+    for process in processes:
+        await asyncio.to_thread(process.join, 10)
+        assert process.exitcode is not None
+
+
+async def test_pool_process_dies(pool: WorkerPool):
+    """The pool recovers if a process dies, for example if it is out of memory."""
+
+    with pytest.raises(ChernoError, match="died or was killed"):
+        await pool.run(partial(os._exit, 1))
+
+    assert await pool.run(partial(divmod, 7, 2)) == (3, 1)
+
+
+async def test_pool_cancel(pool: WorkerPool):
+    """Cancelling does not block, and does not affect the other processes."""
+
+    await pool.run(partial(divmod, 7, 2))
+    executor = pool._executor
+
+    task = asyncio.create_task(pool.run(partial(sleep_and_get_pid, 1000)))
+    await asyncio.sleep(0.1)
+
+    start = time.time()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert time.time() - start < 5
+
+    assert await pool.run(partial(divmod, 7, 2)) == (3, 1)
+    assert pool._executor is executor
+
+
+def test_pool_close_unused():
+    WorkerPool().close()
+
+
+def test_run_in_worker():
+    """Runs in this process the code that normally runs in the workers."""
+
+    pickled_config = pickle.dumps({**config, "test": 1})
+    (_, value), records = _run_in_worker(pickled_config, partial(get_value, "test"))
+    assert value == config["test"] == 1
+    assert records == []
+
+    _, records = _run_in_worker(pickled_config, partial(issue_warning, "A warning"))
+    assert str(records[0][0]) == "A warning"
+    assert records[0][1:3] == (UserWarning, __file__)
+
+
+def testexit_with_parent(mocker):
+    exit = mocker.patch("cherno.utils.os._exit")
+    parent_process = mocker.patch("cherno.utils.multiprocessing.parent_process")
+    thread = mocker.patch("cherno.utils.threading.Thread")
+
+    parent_process.return_value = None
+    exit_with_parent()
+    thread.assert_not_called()
+
+    parent_process.return_value = parent = mocker.MagicMock()
+    exit_with_parent()
+    thread.call_args.kwargs["target"]()
+    parent.join.assert_called_once_with()
+    exit.assert_called_once_with(1)
+
+
+PARENT_SCRIPT = """
+import asyncio, os, signal
+from cherno.utils import run_in_executor
+
+async def main():
+    print(await run_in_executor(os.getpid, executor="process"), flush=True)
+    os.kill(os.getpid(), signal.SIGKILL)
+
+if __name__ == "__main__":
+    asyncio.run(main())
+"""
+
+
+def test_pool_exits_if_parent_killed(tmp_path: pathlib.Path):
+    """The processes do not keep running if the actor is killed."""
+
+    script = tmp_path / "parent.py"
+    script.write_text(PARENT_SCRIPT)
+
+    # The output is a file because the processes would keep a pipe open.
+    with open(tmp_path / "output", "w") as output:
+        subprocess.run([sys.executable, str(script)], stdout=output, timeout=60)
+
+    pid = int((tmp_path / "output").read_text())
+
+    for _ in range(100):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+
+    os.kill(pid, signal.SIGKILL)
+    pytest.fail("The process is still running.")
 
 
 def test_exceptions():

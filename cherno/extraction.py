@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import multiprocessing
 import pathlib
+import pickle
 import re
 import warnings
 from copy import deepcopy
@@ -30,7 +31,7 @@ from matplotlib.patches import Ellipse
 from coordio.extraction import extract_marginal
 
 from cherno import config
-from cherno.utils import get_mp_context
+from cherno.utils import get_mp_context, set_worker_config
 
 
 __all__ = ["ExtractionData", "Extraction"]
@@ -210,7 +211,11 @@ class Extraction:
     ) -> list[ExtractionData]:
         n_cpus = n_cpus or multiprocessing.cpu_count()
 
-        with get_mp_context().Pool(n_cpus) as pool:
+        with get_mp_context().Pool(
+            n_cpus,
+            initializer=set_worker_config,
+            initargs=(pickle.dumps(config),),
+        ) as pool:
             results = pool.map(self.process, images)
 
         return results

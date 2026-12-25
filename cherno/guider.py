@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import asyncio
-import multiprocessing as mp
 import os
 import pathlib
 import re
@@ -49,7 +48,7 @@ from cherno.extraction import Extraction, ExtractionData, PathLike, apply_calibs
 from cherno.lcotcc import apply_correction_lco
 from cherno.maskbits import GuiderStatus
 from cherno.tcc import apply_axes_correction, apply_focus_correction
-from cherno.utils import focus_fit, run_in_executor
+from cherno.utils import exit_with_parent, focus_fit, get_mp_context, run_in_executor
 
 
 if TYPE_CHECKING:
@@ -235,10 +234,20 @@ class Guider:
         self.write_background_tasks = set()
         self.write_executor = ProcessPoolExecutor(
             max_workers=3,
-            mp_context=mp.get_context("spawn"),
+            mp_context=get_mp_context(),
+            initializer=exit_with_parent,
         )
 
         self._database_lock = asyncio.Lock()
+
+    def close(self):
+        """Stops the processes that write the images, after the pending ones finish.
+
+        Does not block. The guider cannot be used to process more images.
+
+        """
+
+        self.write_executor.shutdown(wait=False)
 
     def set_command(self, command: ChernoCommandType):
         """Sets the command."""
@@ -655,6 +664,7 @@ class Guider:
                     im,
                     plot=plot,
                     executor="process",
+                    timeout=config["extraction"].get("timeout", 30),
                 )
                 for im in images
             ]

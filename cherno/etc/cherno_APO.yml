@@ -127,6 +127,7 @@ guider:
 
 extraction:
   output_dir: ./extraction
+  timeout: 30
   method: marginal
   plot: false
   rejection_method: sigclip
