@@ -20,6 +20,7 @@
 * Add `AGENTS.md`.
 * Type check with `ty` and set the `ruff` target version to Python 3.10.
 * Remove unused dependencies `tables`, `numexpr`, `doc8`, and `coverage`.
+* Update `certifi` in the lockfile to 2026.11.20 (CVE-2026-144304).
 
 
 ## 1.2.2 - April 28, 2026
