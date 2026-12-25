@@ -89,7 +89,7 @@ guide_loop:
   rot:
     pid:
       k: 0.6
-    min_correction: 3
+    min_correction: 1
     max_correction: 7200
     min_isolated_correction: 30
   focus:
