@@ -174,7 +174,10 @@ class SimulatedField:
             peak = rng.uniform(2000, 20000, self.n_stars)
 
             wok = numpy.array(
-                [gfa_to_wok(self.observatory, *xy, camera)[:2] for xy in zip(x, y)]
+                [
+                    gfa_to_wok(self.observatory, float(xx), float(yy), camera)[:2]
+                    for xx, yy in zip(x, y)
+                ]
             )
             ra, dec, *_ = wokxy2radec(
                 wok[:, 0],
