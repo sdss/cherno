@@ -119,7 +119,9 @@ guider:
   gaia_search_radius: 0.09
   gaia_use_cross_correlation_shift: true
   gaia_cross_correlation_blur: 1
-  gaia_cross_correlation_min_error: 0.6
+  gaia_matched_distance: 5
+  gaia_min_matched_fraction: 0.3
+  gaia_min_matched_stars: 4
   gaia_distance_upper_bound: 5
   fit_all_detections: true
   fit_rms_sigma: 2

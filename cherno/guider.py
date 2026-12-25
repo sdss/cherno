@@ -26,6 +26,7 @@ from astropy.io import fits
 from astropy.stats.sigma_clipping import SigmaClip
 from astropy.table import Table
 from astropy.wcs import WCS, FITSFixedWarning
+from scipy.spatial import KDTree
 from simple_pid.pid import PID
 
 import coordio.guide
@@ -90,6 +91,34 @@ def _query_gaia(query: str, connection_string: str) -> pandas.DataFrame:
     """Queries the Gaia database. Runs in a different process."""
 
     return pandas.read_sql(query, connection_string)
+
+
+def _count_matched(
+    wcs: WCS,
+    xy: numpy.ndarray,
+    radec: numpy.ndarray,
+    distance: float,
+) -> int:
+    """Returns how many detections have a reference star closer than ``distance``.
+
+    Parameters
+    ----------
+    wcs
+        The solution to test.
+    xy
+        A 2D array with the pixel coordinates of the detections.
+    radec
+        A 2D array with the RA/Dec coordinates of the reference stars.
+    distance
+        The maximum distance, in pixels, between a detection and a star.
+
+    """
+
+    x, y = wcs.world_to_pixel_values(radec[:, 0], radec[:, 1])
+    reference_xy = numpy.column_stack([x, y])
+    nearest, _ = KDTree(reference_xy).query(xy)
+
+    return int(numpy.sum(nearest < distance))
 
 
 def _solve_pointing(solve_pointing: SolvePointing) -> tuple[Any, SolvePointing]:
@@ -1450,7 +1479,6 @@ class Guider:
         shift = acq_config["gaia_use_cross_correlation_shift"]
         blur = gaia_cross_correlation_blur or acq_config["gaia_cross_correlation_blur"]
         distance_upper_bound = acq_config["gaia_distance_upper_bound"]
-        min_error = acq_config["gaia_cross_correlation_min_error"]
 
         loop = asyncio.get_running_loop()
         cross_match_func = partial(
@@ -1465,17 +1493,36 @@ class Guider:
             cross_corrlation_shift=shift,
             distance_upper_bound=distance_upper_bound,
         )
-        wcs, error = await loop.run_in_executor(None, cross_match_func)
+        # Do not use the error returned by cross_match. It mostly depends on the number
+        # of stars and is not a measurement of how good the match is (see #36).
+        wcs, _ = await loop.run_in_executor(None, cross_match_func)
 
         if wcs is None:
             # Failed probably because not enough independent measurements
-            pass
-        elif shift and error < min_error:
-            self.command.warning(f"{cam}: cross-matching error {error}. Cannot solve.")
-        else:
-            guide_data.solved = True
-            guide_data.solve_method = "gaia"
-            guide_data.wcs = wcs
+            return
+
+        n_matched = _count_matched(
+            wcs,
+            xy_regions.values[:, :2],
+            gaia[:, 2:],
+            acq_config.get("gaia_matched_distance", 5),
+        )
+        # A WCS can fit any three stars, so a minimum number is also needed.
+        min_matched = max(
+            acq_config.get("gaia_min_matched_stars", 4),
+            acq_config.get("gaia_min_matched_fraction", 0.3) * len(xy_regions),
+        )
+
+        if n_matched < min_matched:
+            self.command.warning(
+                f"{cam}: only {n_matched} of {len(xy_regions)} sources match Gaia. "
+                "Cannot solve."
+            )
+            return
+
+        guide_data.solved = True
+        guide_data.solve_method = "gaia"
+        guide_data.wcs = wcs
 
 
 def get_proc_headers(

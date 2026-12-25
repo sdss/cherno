@@ -23,6 +23,8 @@ import pytest
 from astropy.io import fits
 from astropy.wcs import WCS
 
+import coordio.guide
+
 import cherno.guider
 from cherno import config
 from cherno.exceptions import ChernoError
@@ -319,18 +321,50 @@ class TestGaiaCrossMatch:
         assert not guide_data.solved
         assert "too few sources" in get_messages(command)[-1]
 
-    async def test_min_error(self, command, guider, guide_data):
-        """Documents that solutions with an error *below* the threshold are rejected.
+    @pytest.mark.parametrize("n_stars", [4, 8, 12])
+    async def test_few_stars(self, field, guider, guide_data, n_stars: int):
+        """The solution is accepted regardless of the number of stars (see #36)."""
 
-        Note that this seems to be inverted: lower values are better matches (see #36).
+        guide_data.extraction_data.regions = guide_data.extraction_data.regions[
+            :n_stars
+        ]
+        field.stars[1] = field.stars[1][:n_stars]
+        await guider._gaia_cross_match_one(guide_data)
 
-        """
+        assert guide_data.solved
 
-        config["guider"]["gaia_cross_correlation_min_error"] = 2
+    @pytest.mark.parametrize("offset,solved", [(0, True), (3, True), (50, False)])
+    async def test_wrong_match(
+        self, command, guider, guide_data, mocker, offset: float, solved: bool
+    ):
+        """Rejects solutions in which the detections are not close to Gaia stars."""
+
+        def cross_match(*args, **kwargs):
+            wcs, error = coordio.guide.cross_match(*args, **kwargs)
+            assert wcs is not None
+            wcs.wcs.crpix += [offset, 0]
+            return wcs, error
+
+        mocker.patch.object(cherno.guider, "cross_match", side_effect=cross_match)
+        await guider._gaia_cross_match_one(guide_data)
+
+        assert guide_data.solved is solved
+        rejected = [msg for msg in get_messages(command) if "sources match Gaia" in msg]
+        assert len(rejected) == (0 if solved else 1)
+
+    @pytest.mark.parametrize(
+        "key,value",
+        [
+            ("gaia_matched_distance", 0),
+            ("gaia_min_matched_fraction", 1.1),
+            ("gaia_min_matched_stars", 1000),
+        ],
+    )
+    async def test_match_config(self, guider, guide_data, key: str, value: float):
+        config["guider"][key] = value
         await guider._gaia_cross_match_one(guide_data)
 
         assert not guide_data.solved
-        assert "Cannot solve" in get_messages(command)[-1]
 
     async def test_no_match(self, guider, guide_data, mocker):
         mocker.patch.object(cherno.guider, "cross_match", return_value=(None, 0))
