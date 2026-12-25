@@ -6,255 +6,730 @@
 # @Filename: test_guider.py
 # @License: BSD 3-clause (http://www.opensource.org/licenses/BSD-3-Clause)
 
+"""Tests of the individual steps in the guider."""
+
 from __future__ import annotations
 
-import multiprocessing
 import os
 import pathlib
-import sys
-from functools import partial
+from types import SimpleNamespace
+
+from typing import Any
 
 import numpy
 import pandas
 import pytest
 from astropy.io import fits
-from astropy.time import Time, TimeDelta
-
-from coordio import calibration
-from coordio.guide import gfa_to_radec
+from astropy.wcs import WCS
 
 import cherno.guider
 from cherno import config
-from cherno.extraction import Extraction
-from cherno.guider import Guider, write_proc_image
-from cherno.maskbits import GuiderStatus
-from cherno.utils import get_mp_context, run_in_executor
-
-
-CAMERAS = [1, 2, 3, 4, 5, 6]
-N_STARS = 15
-
-FIELD = (120.0, 30.0, 0.0)
-DATE_OBS = "2026-01-15 08:00:00.000"
-EXPTIME = 15.0
-
-# Pointing error in declination, in arcsec, used to simulate the images. It needs to
-# be smaller than 1 arcsec to allow reusing the solution of the previous exposure.
-DEC_ERROR = 0.8
-
-
-needs_calibrations = pytest.mark.skipif(
-    len(calibration.gfaCoords) == 0,
-    reason="$WOKCALIB_DIR is not set.",
+from cherno.exceptions import ChernoError
+from cherno.guider import (
+    AstrometricSolution,
+    AxesPID,
+    get_proc_headers,
+    write_proc_image,
 )
+from cherno.maskbits import GuiderStatus
+
+from .simulation import CAMERAS
 
 
-def create_image(path: pathlib.Path, camera: int, x, y, flux):
-    """Writes a raw GFA image with Gaussian stars at the given positions."""
+@pytest.fixture()
+def field(simulate):
+    return simulate(ra_error=0.5, dec_error=-0.4)
 
-    rng = numpy.random.default_rng(camera)
-    data = rng.normal(1000, 5, (2048, 2048))
 
-    # The FWHM changes with the camera to simulate a focus curve.
-    sigma = 2.5 + (config["cameras"]["focus_offset"][f"gfa{camera}"] / 300) ** 2
+@pytest.fixture()
+def guider(field, get_guider):
+    return get_guider(field)
 
-    yy, xx = numpy.mgrid[-25:26, -25:26]
-    for x0, y0, f0 in zip(x, y, flux):
-        ix, iy = int(x0), int(y0)
-        dx, dy = xx - (x0 - ix), yy - (y0 - iy)
-        # Slightly elliptical. Perfectly round detections are rejected.
-        star = f0 * numpy.exp(-(dx**2 / sigma**2 + dy**2 / (1.1 * sigma) ** 2) / 2)
-        data[iy - 25 : iy + 26, ix - 25 : ix + 26] += star
 
-    header = fits.Header()
-    header["CAMNAME"] = f"gfa{camera}n"
-    header["OBSERVAT"] = "APO"
-    header["CCDTEMP"] = -10.0
-    header["DATE-OBS"] = DATE_OBS
-    header["EXPTIMEN"] = EXPTIME
-    header["GAIN"] = 1.0
-    header["RAFIELD"], header["DECFIELD"], header["FIELDPA"] = FIELD
-    header["IPA"] = 0.0
-    header["ALT"] = 70.0
-    header["AZ"] = 100.0
+@pytest.fixture()
+def process(command, field, guider):
+    """Returns a function to process a set of images of the field."""
 
-    hdus = fits.HDUList(
+    async def _process(exposure_no: int = 1, **kwargs):
+        kwargs.setdefault("write_proc", False)
+        images = field.write_images(exposure_no, simulate_data=False)
+
+        return await guider.process(command, images, **kwargs)
+
+    return _process
+
+
+def get_messages(command):
+    """Returns the text of all the replies."""
+
+    return [str(reply.message) for reply in command.replies]
+
+
+def test_axes_pid(actor):
+    actor.state.guide_loop["ra"]["pid"] = {"k": 0.5, "ti": 0.1, "td": 0.2}
+    pids = AxesPID(actor)
+
+    assert (pids.ra.Kp, pids.ra.Ki, pids.ra.Kd) == (0.5, 0.1, 0.2)
+    assert pids.ra.setpoint == 0
+    assert AxesPID().ra.Kp == config["guide_loop"]["ra"]["pid"]["k"]
+
+
+async def test_keywords(command, process):
+    """Tests the keywords output by the guider while processing an exposure."""
+
+    await process(exposure_no=7, full_correction=True)
+    replies = command.replies
+
+    fwhm = replies.get("fwhm_camera")
+    assert fwhm[0:2] == ["gfa1", 7]
+
+    solutions = [r.message for r in replies if "camera_solution" in r.message]
+    assert len(solutions) == len(CAMERAS)
+
+    camera, exp_no, solved, ra, dec, *_ = solutions[0]["camera_solution"]
+    assert (camera, exp_no, solved) == ("gfa1", 7, True)
+    assert abs(ra - 120) < 3 and abs(dec - 30) < 3
+
+    exp_no, xrms, yrms, rms = replies.get("guide_rms")
+    assert exp_no == 7
+    assert rms == pytest.approx(numpy.hypot(xrms, yrms), abs=0.002)
+
+    # Global RMS followed by the RMS for each camera and whether it was used.
+    fit_rms = replies.get("fit_rms_camera")
+    assert len(fit_rms) == 13
+    assert fit_rms[2::2] == [True] * 6
+
+    astrometry_fit = replies.get("astrometry_fit")
+    assert astrometry_fit[0:2] == [7, 6]
+    assert astrometry_fit[2:4] == pytest.approx([120, 30], abs=0.01)
+    assert astrometry_fit[7:9] == pytest.approx([0.5, -0.4], abs=0.02)
+
+    # Exposure number followed by camera, FWHM, and focus offset.
+    focus_data = replies.get("focus_data")
+    assert len(focus_data) == 1 + 3 * 6
+    assert focus_data[0:2] == [7, 1]
+
+    assert replies.get("focus_fit")[0] == 7
+    assert replies.get("acquisition_valid") is True
+    assert replies.get("did_correct") is True
+    correction = replies.get("correction_applied")
+    assert correction[0:2] == pytest.approx([-0.5, 0.4], abs=0.02)
+
+
+async def test_camera_rotation(process):
+    """The rotation of the cameras matches the values in the configuration."""
+
+    solution = await process(correct=False)
+
+    # The rotation is reported relative to the expected one for the camera. It is not
+    # exactly zero because the direction of North changes across the field.
+    for guide_data in solution.guide_data:
+        assert abs(guide_data.rotation) < 2
+        assert (guide_data.xrot - guide_data.yrot) % 360 == pytest.approx(90, abs=1)
+
+
+async def test_history(actor, process):
+    await process(correct=False)
+
+    assert len(actor.state.rms_history) == 1
+    assert actor.state.rms_history[0] == pytest.approx(0.64, abs=0.03)
+
+    ((_, scale),) = actor.state.scale_history
+    assert scale == pytest.approx(0.9998082, abs=1e-5)
+
+
+async def test_large_fwhm_not_in_scale_history(actor, field, process):
+    field.fwhm = 3.0
+    await process(correct=False)
+
+    assert len(actor.state.scale_history) == 0
+
+
+async def test_astrometry_net_options(actor, field, guider, process):
+    actor.state.astrometry_net_odds = 8
+    await process(correct=False)
+
+    calls = guider.astrometry.calls
+    assert len(calls) == len(CAMERAS)
+    assert calls[0]["odds_to_solve"] == 10**8
+
+    # The coordinates passed are the approximate centre of the camera.
+    for camera, call in zip(CAMERAS, calls):
+        ra, dec = field.stars[camera][["ra", "dec"]].mean()
+        assert (call["ra"], call["dec"]) == pytest.approx((ra, dec), abs=0.1)
+        assert call["files"][0].name == f"gimg-gfa{camera}n-0001.xyls"
+
+    xyls = fits.getdata(calls[0]["files"][0])
+    assert xyls["X"] == pytest.approx(field.stars[1].x.to_numpy())
+
+
+@pytest.mark.parametrize("use_all", [True, False])
+async def test_astrometry_net_regions(field, guider, use_all: bool):
+    """Only one of the sites uses the invalid detections."""
+
+    config["guider"]["astrometry_net_use_all_regions"] = use_all
+
+    data = field.extract(str(field.get_path(1)))
+    data.regions.loc[0, "valid"] = 0
+    await guider._astrometry_one(data)
+
+    xyls = fits.getdata(guider.astrometry.calls[0]["files"][0])
+    assert len(xyls) == field.n_stars - (0 if use_all else 1)
+
+
+async def test_gaia_for_unsolved(command, field, guider, process, mocker):
+    """If fewer than two cameras solve with astrometry.net, Gaia is used."""
+
+    field.solved_cameras = (1,)
+    gaia = mocker.spy(guider, "_gaia_cross_match_one")
+    solution = await process(correct=False)
+
+    assert gaia.await_count == 5
+    assert solution.n_solved == 6
+    assert solution.delta_ra == pytest.approx(0.5, abs=0.05)
+
+
+async def test_gaia_not_used(field, guider, process, mocker):
+    """Two solved cameras are enough to match all of them to Gaia."""
+
+    field.solved_cameras = (1, 4)
+    gaia = mocker.spy(guider, "_gaia_cross_match_one")
+    solution = await process(correct=False)
+
+    gaia.assert_not_called()
+    assert solution.n_solved == 6
+    assert solution.delta_ra == pytest.approx(0.5, abs=0.03)
+    assert solution.delta_dec == pytest.approx(-0.4, abs=0.03)
+
+
+async def test_one_camera_solved(command, field, process):
+    """With only one camera only RA and Dec are corrected."""
+
+    field.solved_cameras = (2,)
+    solution = await process(use_gaia=False, auto_radec_min=2, full_correction=True)
+
+    assert solution.n_solved == 1
+    assert solution.valid_solution
+    assert solution.fit_mode == "radec"
+    assert solution.correction_applied[2] == 0.0
+    assert any("Only fitting RA/Dec" in message for message in get_messages(command))
+
+
+async def test_no_cameras_solved(command, field, process):
+    field.solved_cameras = ()
+    solution = await process(use_gaia=False)
+
+    assert not solution.valid_solution
+    assert solution.n_solved == 0
+    assert solution.delta_ra == -999.0
+    assert command.replies.get("acquisition_valid") is False
+    assert command.replies.get("did_correct") is False
+    command.send_command.assert_not_called()
+
+
+async def test_guide_cameras(actor, process):
+    """Only the cameras selected for guiding are used in the fit."""
+
+    actor.state.guide_cameras = ["gfa1", "gfa3", "gfa5"]
+    solution = await process(correct=False)
+
+    assert solution.guider_fit is not None
+    assert sorted(solution.guider_fit.cameras) == [1, 3, 5]
+    assert solution.delta_ra == pytest.approx(0.5, abs=0.03)
+
+
+class TestGaiaCrossMatch:
+    @pytest.fixture()
+    def guide_data(self, field):
+        data = field.extract(str(field.get_path(1)))
+
+        return cherno.guider.GuideData(data.camera, data)
+
+    async def test_solves(self, field, guider, guide_data):
+        await guider._gaia_cross_match_one(guide_data)
+
+        assert guide_data.solved
+        assert guide_data.solve_method == "gaia"
+
+        stars = field.stars[1]
+        ra, dec = guide_data.wcs.pixel_to_world_values(stars.x, stars.y)
+        # The WCS does not include the distortion of the field.
+        assert ra == pytest.approx(stars.ra.to_numpy(), abs=0.25 / 3600)
+        assert dec == pytest.approx(stars.dec.to_numpy(), abs=0.25 / 3600)
+
+    async def test_sources_are_cached(self, guider, guide_data):
+        read_sql: Any = pandas.read_sql  # A mock
+
+        await guider._gaia_cross_match_one(guide_data)
+        await guider._gaia_cross_match_one(guide_data)
+        assert read_sql.call_count == 1
+
+        # Not if we don't know in what field we are.
+        guide_data.extraction_data.field_id = -999
+        await guider._gaia_cross_match_one(guide_data)
+        await guider._gaia_cross_match_one(guide_data)
+        assert read_sql.call_count == 3
+
+    async def test_query(self, guider, guide_data):
+        read_sql: Any = pandas.read_sql  # A mock
+
+        await guider._gaia_cross_match_one(
+            guide_data,
+            gaia_phot_g_mean_mag_max=15,
+            gaia_table_name="catalogdb.table",
+            gaia_connection_string="postgresql://db",
+        )
+
+        query, connection = read_sql.call_args.args
+        assert "FROM catalogdb.table" in query
+        assert "phot_g_mean_mag < 15" in query
+        assert connection == "postgresql://db"
+
+    async def test_too_few_sources(self, command, guider, guide_data):
+        guide_data.extraction_data.regions.loc[3:, "valid"] = 0
+        await guider._gaia_cross_match_one(guide_data)
+
+        assert not guide_data.solved
+        assert "too few sources" in get_messages(command)[-1]
+
+    async def test_min_error(self, command, guider, guide_data):
+        """Documents that solutions with an error *below* the threshold are rejected.
+
+        Note that this seems to be inverted: lower values are better matches (see #36).
+
+        """
+
+        config["guider"]["gaia_cross_correlation_min_error"] = 2
+        await guider._gaia_cross_match_one(guide_data)
+
+        assert not guide_data.solved
+        assert "Cannot solve" in get_messages(command)[-1]
+
+    async def test_no_match(self, guider, guide_data, mocker):
+        mocker.patch.object(cherno.guider, "cross_match", return_value=(None, 0))
+        await guider._gaia_cross_match_one(guide_data)
+
+        assert not guide_data.solved
+
+    async def test_database_error(self, command, field, process, mocker):
+        """Problems with the database do not stop the guider."""
+
+        mocker.patch.object(
+            pandas,
+            "read_sql",
+            side_effect=ConnectionError("no database"),
+        )
+        solution = await process(use_astrometry_net=False)
+
+        assert not solution.valid_solution
+        messages = get_messages(command)
+        assert sum("failed: no database" in msg for msg in messages) == len(CAMERAS)
+
+
+class TestCheckConvergence:
+    """A solution is only reused for the next exposure of the same field."""
+
+    @pytest.fixture()
+    async def next_data(self, field, process):
+        await process(correct=False)
+
+        return [field.extract(str(field.get_path(cc, 2))) for cc in CAMERAS]
+
+    async def test_converged(self, guider, next_data):
+        assert guider.check_convergence(next_data, None) is True
+
+    async def test_no_solution(self, guider, next_data):
+        guider.solve_pointing = None
+        assert guider.check_convergence(next_data, None) is False
+
+    @pytest.mark.parametrize(
+        "attribute,value",
         [
-            fits.PrimaryHDU(),
-            fits.ImageHDU(data.astype("f4"), header=header),
-        ]
-    )
-    hdus.writeto(path)
-
-
-@pytest.fixture()
-def calibs(tmp_path: pathlib.Path):
-    """Creates calibration files that do not modify the data."""
-
-    for name, value in [("bias", 0.0), ("dark", 0.0), ("flat", 1.0)]:
-        path = tmp_path / f"{name}.fits"
-        fits.PrimaryHDU(numpy.full((2048, 2048), value, dtype="f4")).writeto(path)
-        for camera in CAMERAS:
-            config["calib"][f"gfa{camera}"][name] = str(path)
-
-
-@pytest.fixture()
-def images(tmp_path: pathlib.Path, calibs, mocker):
-    """Creates a set of images and mocks the Gaia query to return their stars."""
-
-    mjd_path = tmp_path / "61055"
-    mjd_path.mkdir()
-
-    obstime = Time(DATE_OBS, format="iso", scale="tai")
-    obstime += TimeDelta(EXPTIME / 2, format="sec")
-
-    paths = []
-    gaia = []
-
-    for camera in CAMERAS:
-        rng = numpy.random.default_rng(100 + camera)
-
-        # Stars in a perturbed grid, to prevent them from overlapping.
-        grid = rng.permutation(25)[:N_STARS]
-        x = 300 + 350 * (grid % 5) + rng.uniform(-100, 100, N_STARS)
-        y = 300 + 350 * (grid // 5) + rng.uniform(-100, 100, N_STARS)
-        flux = rng.uniform(2000, 20000, N_STARS)
-
-        path = mjd_path / f"gimg-gfa{camera}n-0001.fits"
-        create_image(path, camera, x, y, flux)
-        paths.append(str(path))
-
-        for ii in range(N_STARS):
-            ra, dec = gfa_to_radec(
-                "APO",
-                x[ii],
-                y[ii],
-                camera,
-                FIELD[0],
-                FIELD[1] + DEC_ERROR / 3600,
-                FIELD[2],
-                *config["default_offset"],
-                obstime=obstime.jd,
-                icrs=True,
-            )
-            mag = 25 - 2.5 * numpy.log10(flux[ii])
-            gaia.append((len(gaia), ra, dec, 0.0, 0.0, 0.01, mag, 1.0))
-
-    gaia = pandas.DataFrame(
-        gaia,
-        columns=[
-            "source_id",
-            "ra",
-            "dec",
-            "pmra",
-            "pmdec",
-            "parallax",
-            "phot_g_mean_mag",
-            "bp_rp",
+            ("exposure_no", 3),
+            ("field_ra", 121.0),
+            ("field_dec", 31.0),
+            ("field_pa", 1.0),
         ],
     )
+    async def test_different(self, guider, next_data, attribute, value):
+        setattr(next_data[0], attribute, value)
+        assert guider.check_convergence(next_data, None) is False
 
-    mocker.patch.object(pandas, "read_sql", side_effect=lambda *_: gaia.copy())
+    @pytest.mark.parametrize("offset", [[1, 0, 0], [0, 1, 0], [0, 0, 1]])
+    async def test_offset_changed(self, guider, next_data, offset):
+        assert guider.check_convergence(next_data, offset) is False
 
-    return paths
-
-
-@pytest.mark.parametrize("method", ["marginal", "sextractor"])
-def test_extraction(tmp_path: pathlib.Path, calibs, method: str):
-    path = tmp_path / "61055" / "gimg-gfa1n-0001.fits"
-    path.parent.mkdir()
-
-    x = numpy.array([500.3, 1000.6, 1500.2])
-    y = numpy.array([700.1, 1200.4, 400.8])
-    create_image(path, 1, x, y, [5000, 10000, 20000])
-
-    data = Extraction("APO", method=method).process(path, plot=True)
-
-    assert data.camera == "gfa1"
-    assert data.exposure_no == 1
-    assert data.nvalid == 3
-
-    regions = data.regions.sort_values("x")
-    assert regions.x.to_numpy() == pytest.approx(x, abs=0.1)
-    assert regions.y.to_numpy() == pytest.approx(y, abs=0.1)
-
-    suffix = "marginal" if method == "marginal" else "centroids"
-    assert (path.parent / "extraction" / f"gimg-gfa1n-0001-{suffix}.pdf").exists()
+    async def test_few_sources(self, guider, next_data):
+        for data in next_data:
+            data.regions = data.regions.iloc[0:0]
+        assert guider.check_convergence(next_data, None) is False
 
 
-@needs_calibrations
-@pytest.mark.parametrize("fit_mode", ["SolvePointing", "GuiderFitter"])
-async def test_guide(actor, images: list[str], fit_mode: str, mocker):
-    # On systems that spawn the processes these would not see the patched config.
-    async def run_in_thread(fn, *args, executor, **kwargs):
-        return await run_in_executor(fn, *args, executor="thread", **kwargs)
+class TestFit:
+    @pytest.fixture()
+    async def guide_data(self, field, guider):
+        images = [str(field.get_path(camera)) for camera in CAMERAS]
+        for image in images:
+            pathlib.Path(image).parent.mkdir(exist_ok=True)
 
-    mocker.patch.object(cherno.guider, "run_in_executor", new=run_in_thread)
+        return [await guider._astrometry_one(field.extract(im)) for im in images]
 
-    if fit_mode == "GuiderFitter":
-        # With fewer than two cameras solved cherno does not use SolvePointing.
-        mocker.patch.object(Guider, "check_wcs", return_value=[])
+    @staticmethod
+    def offset_wcs(guide_data, offset: float):
+        """Offsets the solution of a camera in Dec, in arcsec."""
 
-    command = mocker.MagicMock()
-    command.actor = actor
-    command.status.is_done = False
-    command.send_command = mocker.AsyncMock()
-    command.send_command.return_value.status.did_fail = False
+        ra, dec = guide_data.wcs.wcs.crval
+        guide_data.wcs.wcs.crval = [ra, dec + offset / 3600]
 
-    actor._process_boss_status = lambda: (False, -999)
-    actor.state.set_status(GuiderStatus.EXPOSING)
+    @pytest.mark.parametrize("observatory", ["APO", "LCO"], indirect=True)
+    @pytest.mark.parametrize("camera", CAMERAS)
+    async def test_outlier_camera(self, command, guider, guide_data, camera: int):
+        """A camera with a bad solution is rejected."""
 
-    # Mock astrometry.net, which may not be installed.
-    guider = Guider("APO", command=command, astrometry=mocker.MagicMock())
-    solution = await guider.process(
-        command,
-        images,
-        use_astrometry_net=False,
-        full_correction=True,
-        write_proc=False,
-    )
+        self.offset_wcs(guide_data[camera - 1], 3)
 
-    assert solution.valid_solution
-    assert solution.n_solved == len(CAMERAS)
-    # The RMS is measured before applying the correction.
-    assert solution.rms == pytest.approx(DEC_ERROR, abs=0.1)
-    assert abs(solution.delta_ra) < 0.2
-    assert abs(solution.delta_dec) == pytest.approx(DEC_ERROR, abs=0.1)
+        result = await guider.fit(guide_data, config["default_offset"])
 
-    assert solution.correction_applied[1] == pytest.approx(
-        -solution.delta_dec, abs=0.01
-    )
-    assert command.send_command.call_args_list[0].args[0] == "tcc"
+        assert sorted(result.cameras) == [cc for cc in CAMERAS if cc != camera]
+        assert result.delta_ra == pytest.approx(0.5, abs=0.03)
+        assert result.delta_dec == pytest.approx(-0.4, abs=0.03)
+        assert f"Refitting without camera {camera}" in str(get_messages(command))
 
-    if fit_mode == "SolvePointing":
-        # Once converged, the next exposure reuses the previous solution.
-        mocker.patch.object(guider, "check_convergence", return_value=True)
-        solution = await guider.process(command, images, write_proc=False)
+    async def test_keeps_three_cameras(self, guider, guide_data):
+        self.offset_wcs(guide_data[2], 20)
 
-        assert solution.valid_solution
-        assert solution.guide_data[0].solve_method == "coordio-fast"
-        assert abs(solution.delta_dec) == pytest.approx(DEC_ERROR, abs=0.1)
+        result = await guider.fit(guide_data[0:3], config["default_offset"])
 
-    # Check that the proc- image can be written.
-    mocker.patch.object(os, "nice", return_value=5)
-    write_proc_image(solution.guide_data[0], header_updates=[("RMS", 1.0, "RMS")])
+        assert sorted(result.cameras) == [1, 2, 3]
 
-    proc_image = solution.guide_data[0].proc_image
-    assert proc_image is not None and proc_image.exists()
+    async def test_only_radec(self, guider, guide_data):
+        result = await guider.fit(guide_data, config["default_offset"], only_radec=True)
+
+        assert result.only_radec
+        assert result.delta_ra == pytest.approx(0.5, abs=0.05)
+        assert result.delta_dec == pytest.approx(-0.4, abs=0.05)
+
+    async def test_camera_centres(self, guider, guide_data):
+        """Fit using only the centre of each camera."""
+
+        result = await guider.fit(
+            guide_data,
+            config["default_offset"],
+            fit_all_detections=False,
+        )
+
+        assert len(result.gfa_wok) == len(CAMERAS)
+        assert result.delta_ra == pytest.approx(0.5, abs=0.05)
+
+    async def test_fit_fails(self, guider, guide_data, mocker):
+        mocker.patch.object(guider.fitter, "fit", return_value=False)
+
+        assert await guider.fit(guide_data, config["default_offset"]) is False
+
+
+class TestRejection:
+    """Fits that exceed the limits in the configuration are not applied."""
+
+    async def test_scale(self, command, process):
+        config["guider"]["max_delta_scale_ppm"] = 100  # The nominal scale is ~190
+        solution = await process()
+
+        assert not solution.valid_solution
+        assert "Scale change exceeds limits" in str(get_messages(command))
+        command.send_command.assert_not_called()
+
+        # But the measurements are reported
+        assert solution.delta_ra == pytest.approx(0.5, abs=0.02)
+
+    async def test_fit_rms(self, command, process):
+        config["guider"]["max_fit_rms"] = 0.0
+        solution = await process()
+
+        assert not solution.valid_solution
+        assert "exceeds threshold" in str(get_messages(command))
+        command.send_command.assert_not_called()
+
+    async def test_no_fit(self, command, guider, process, mocker):
+        mocker.patch.object(guider, "fit_SP", return_value=False)
+        solution = await process()
+
+        assert not solution.valid_solution
+        assert solution.rms == solution.delta_ra == -999.0
+        command.send_command.assert_not_called()
+
+
+async def test_field_not_defined(command, field, guider, mocker):
+    """Without a field the images cannot be fit."""
+
+    data = field.extract(str(field.get_path(1)))
+    data.field_ra = "NaN"
+    guide_data = cherno.guider.GuideData("gfa1", data, solved=True)
+
+    solution, is_ok = guider.validate_astrometry([guide_data], None)
+
+    assert not is_ok
+    assert not solution.valid_solution
+    assert "Field not defined" in get_messages(command)[-1]
+
+
+async def test_target_rms(command, guider, process):
+    """The correction is not applied if the target RMS has been reached."""
+
+    guider.target_rms = 1.0
+    await process(stop_at_target_rms=True)
+    command.send_command.assert_not_called()
+
+    await process(exposure_no=5, stop_at_target_rms=False)
+    command.send_command.assert_called()
 
 
 @pytest.mark.parametrize(
-    "platform,method",
-    [("linux", "fork"), ("darwin", multiprocessing.get_start_method())],
+    "temperature,message",
+    [(None, "CCD temperature not found"), (0.0, "CCD temperature is too high")],
 )
-def test_get_mp_context(platform: str, method: str, mocker):
-    mocker.patch.object(sys, "platform", platform)
+async def test_ccd_temperature(command, field, guider, process, temperature, message):
+    extract = guider.extractor.process.side_effect
 
-    assert get_mp_context().get_start_method() == method
+    def extract_temperature(*args, **kwargs):
+        data = extract(*args, **kwargs)
+        data.ccd_temperature = temperature
+        return data
+
+    guider.extractor.process.side_effect = extract_temperature
+    await process(correct=False)
+
+    assert message in str(get_messages(command))
 
 
-@pytest.mark.parametrize("executor", ["thread", "process"])
-async def test_run_in_executor(executor: str):
-    result = await run_in_executor(partial(divmod, 7), 2, executor=executor)
+async def test_boss_status(actor, process, mocker):
+    """The status of the spectrograph is saved to the header."""
 
-    assert result == (3, 1)
+    actor._process_boss_status = lambda: (True, 1234)
+    write = mocker.patch.object(cherno.guider, "write_proc_image")
+    guider_submit = mocker.patch("cherno.guider.ProcessPoolExecutor.submit")
+
+    await process(correct=False, write_proc=True)
+
+    assert guider_submit.call_count == len(CAMERAS)
+    func = guider_submit.call_args.args[0]
+    assert func.func is write
+    assert func.keywords["bossExposing"] is True
+    assert func.keywords["bossExpNum"] == 1234
+    assert "R_ZPT" in [header[0] for header in func.keywords["header_updates"]]
+    assert len(func.keywords["gaia_matches"]) == 6 * 12
+
+
+class TestCorrect:
+    """Tests what corrections are applied for a given solution."""
+
+    @pytest.fixture()
+    def solution(self):
+        return AstrometricSolution(
+            True,
+            [],
+            delta_ra=1.0,
+            delta_dec=-2.0,
+            delta_rot=10.0,
+            delta_focus=-100.0,
+            focus_r2=0.9,
+            focus_coeff=[1e-5, 0.0, 1.0],
+        )
+
+    @staticmethod
+    def get_verbs(command):
+        """Returns the type of the commands sent to the TCC."""
+
+        calls = command.send_command.call_args_list
+        return [" ".join(call.args[1].split()[0:2]).split("=")[0] for call in calls]
+
+    async def test_apo(self, actor, command, guider, solution):
+        await guider.correct(solution, full=True)
+
+        assert sorted(self.get_verbs(command)) == [
+            "offset arc",
+            "offset guide",
+            "set focus",
+        ]
+        assert solution.correction_applied == pytest.approx([-1, 2, -10, 0, 30])
+        assert actor.state.status == GuiderStatus.EXPOSING
+
+    async def test_large_rotation(self, command, guider, solution):
+        """Large rotator corrections are applied alone."""
+
+        solution.delta_rot = 50.0
+        await guider.correct(solution, full=True, apply_focus=False)
+
+        assert self.get_verbs(command) == ["offset guide"]
+        assert solution.correction_applied == [0, 0, -50, 0, 0]
+
+    async def test_radec_mode(self, command, guider, solution):
+        solution.fit_mode = "radec"
+        await guider.correct(solution, full=True, apply_focus=False)
+
+        assert self.get_verbs(command) == ["offset arc"]
+
+    @pytest.mark.parametrize(
+        "focus",
+        [{"focus_r2": 0.1}, {"focus_coeff": [-1e-5, 0.0, 1.0]}],
+    )
+    async def test_bad_focus(self, command, guider, solution, focus):
+        for key, value in focus.items():
+            setattr(solution, key, value)
+
+        await guider.correct(solution, full=True)
+
+        assert "set focus" not in self.get_verbs(command)
+        assert solution.correction_applied[4] == 0.0
+        assert "Focus fit poorly constrained" in str(get_messages(command))
+
+    @pytest.mark.parametrize("status", [GuiderStatus.IDLE, GuiderStatus.STOPPING])
+    async def test_stopping(self, actor, command, guider, solution, status):
+        actor.state.set_status(status)
+        await guider.correct(solution)
+
+        command.send_command.assert_not_called()
+        assert command.replies.get("did_correct") is False
+
+    async def test_command_is_done(self, command, guider, solution):
+        command.finish()
+
+        with pytest.raises(ChernoError, match="valid running command"):
+            await guider.correct(solution)
+
+    @pytest.mark.parametrize("observatory", ["LCO"], indirect=True)
+    async def test_lco(self, actor, command, guider, solution):
+        """Focus corrections are disabled by default at LCO."""
+
+        solution.delta_rot = 20.0
+        await guider.correct(solution, full=True, wait_for_correction=False)
+
+        ((name, command_string),) = [c.args for c in command.send_command.mock_calls]
+        assert name == "lcotcc"
+        assert command_string.endswith(",0.0 /waittime=0")
+        assert solution.correction_applied == pytest.approx([-1, 2, -20, 0, 0])
+        assert actor.state.status == GuiderStatus.EXPOSING
+
+    @pytest.mark.parametrize("observatory", ["LCO"], indirect=True)
+    async def test_lco_focus(self, actor, command, guider, solution):
+        actor.state.enabled_axes.append("focus")
+        await guider.correct(solution, full=True)
+
+        assert solution.correction_applied[4] == 100.0
+
+    @pytest.mark.parametrize("observatory", ["LCO"], indirect=True)
+    async def test_lco_too_large(self, actor, command, guider, solution):
+        solution.delta_ra = 1000.0
+        await guider.correct(solution, full=True)
+
+        assert solution.correction_applied == [0.0] * 5
+        assert "RA correction too large" in str(get_messages(command))
+        assert actor.state.status == GuiderStatus.EXPOSING
+
+
+async def test_full_offset(actor, command, guider):
+    config["default_offset"] = [1.0, 2.0, 3.0]
+    actor.state.offset = (0.1, 0.2, 0.3)
+
+    assert guider.get_full_offset(None).tolist() == pytest.approx([1.1, 2.2, 3.3])
+    assert command.replies.get("offset") == [0.1, 0.2, 0.3]
+
+    # An explicit offset replaces the one in the state.
+    assert guider.get_full_offset([5, 5, 5]).tolist() == pytest.approx([6, 7, 8])
+
+
+async def test_proc_image(actor, field, process, mocker):
+    """Tests the image written to disk."""
+
+    # The real images need to have calibrations.
+    for name, value in [("bias", 0.0), ("dark", 0.0), ("flat", 2.0)]:
+        path = field.path / f"{name}.fits"
+        fits.PrimaryHDU(numpy.full((8, 8), value)).writeto(path)
+        config["calib"]["gfa1"][name] = str(path)
+
+    actor.state.offset = (1.0, 2.0, 3.0)
+    solution = await process(full_correction=True)
+    guide_data = solution.guide_data[0]
+
+    nice = mocker.patch.object(os, "nice", return_value=0)
+    write_proc_image(
+        guide_data,
+        header_updates=get_proc_headers(solution, actor.state, guide_data),
+        gaia_matches=field.stars[1],
+        bossExposing=True,
+        bossExpNum=99,
+    )
+    nice.assert_called_with(5)
+
+    path = field.path / "61055" / "proc-gimg-gfa1n-0001.fits"
+    assert guide_data.proc_image == path
+
+    with fits.open(path) as hdus:
+        names = [hdu.name for hdu in hdus]
+        assert names[2:] == ["CENTROIDS", "GFACOORD", "GAIAMATCH"]
+        assert len(hdus["CENTROIDS"].data) == field.n_stars
+        assert len(hdus["GAIAMATCH"].data) == field.n_stars
+
+        header = hdus[1].header
+        wcs = WCS(header)
+
+    # Keywords from the raw image are kept.
+    assert header["CAMNAME"] == "gfa1n"
+
+    assert header["SOLVED"] is True
+    assert header["SOLVMODE"] == "coordio"
+    assert header["FITMODE"] == "full"
+    assert header["EXTMETH"] == "marginal"
+    assert (header["OFFRA"], header["OFFDEC"], header["OFFPA"]) == (1, 2, 3)
+    assert (header["AOFFRA"], header["AOFFDEC"], header["AOFFPA"]) == (1, 2, -417)
+    assert header["RAK"] == config["guide_loop"]["ra"]["pid"]["k"]
+    assert header["E_RA"] is True
+    assert header["RMS"] == solution.rms
+    assert header["DELTARA"] == solution.delta_ra
+    assert header["CORR_RA"] == solution.correction_applied[0] != 0
+    assert header["FWHM"] == guide_data.e_data.fwhm_median
+    assert header["SPEXPNG"] is True
+    assert header["SPIMGNO"] == 99
+    assert header["BIASFILE"].endswith("bias.fits")
+
+    stars = field.stars[1]
+    ra, dec = wcs.pixel_to_world_values(stars.x, stars.y)
+    assert ra == pytest.approx(stars.ra.to_numpy(), abs=0.2 / 3600)
+    assert dec == pytest.approx(stars.dec.to_numpy(), abs=0.2 / 3600)
+
+    with pytest.raises(OSError):
+        write_proc_image(guide_data, overwrite=False)
+
+
+async def test_proc_headers_disabled_axes(actor):
+    actor.state.enabled_axes = ["ra"]
+
+    guide_data = SimpleNamespace(
+        solved=False,
+        solve_method="",
+        solve_time=1.0,
+        e_data=SimpleNamespace(algorithm="marginal", fwhm_median=1.0),
+    )
+    headers = get_proc_headers(
+        AstrometricSolution(False, []),
+        actor.state,
+        guide_data,  # ty: ignore[invalid-argument-type]  # Only what is needed.
+    )
+    values = {key: value for key, value, _ in headers}
+
+    assert len(values) == len(headers)  # No repeated keywords.
+    assert [values[f"E_{axis}"] for axis in ["RA", "DEC", "ROT", "FOCUS"]] == [
+        True,
+        False,
+        False,
+        False,
+    ]
+    assert values["DELTARA"] == -999.0
+
+
+async def test_no_command(field, get_guider):
+    """Tests the guider without an actor, as when it is used as a library."""
+
+    guider = get_guider(field, command=None)
+
+    assert guider.command.actor is None
+    assert guider.get_full_offset(None).tolist() == config["default_offset"]
