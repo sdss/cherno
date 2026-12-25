@@ -10,20 +10,27 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
 import re
+import socket
+import time
+from functools import partial
 
-from typing import Any
+from typing import Any, Callable
 
 import numpy
 import pandas
 import pytest
+from sqlalchemy.exc import OperationalError
 
 import cherno.guider
 from cherno import config
 from cherno.exceptions import ChernoError
 from cherno.guider import Guider
+from cherno.utils import run_in_executor
 
-from .simulation import CAMERAS, FakeAstrometryNet
+from .simulation import CAMERAS, FakeAstrometryNet, SimulatedField
 
 
 BOTH = pytest.mark.parametrize("observatory", ["APO", "LCO"], indirect=True)
@@ -303,3 +310,177 @@ async def test_extraction_timeout(command, calibs, simulate):
         await guider.process(command, images)
 
     command.send_command.assert_not_called()
+
+
+# These functions run in other processes so they need to be in the module.
+
+
+def run_with_database(field: SimulatedField, fn: Callable[[], Any]):
+    """Runs a function replacing the Gaia database with a simulated field."""
+
+    pandas.read_sql = field.read_sql  # ty: ignore[invalid-assignment]  # Mock.
+
+    return os.getpid(), fn()
+
+
+def run_forever(*args):
+    time.sleep(1000)
+
+
+@pytest.fixture()
+def gaia_guider(command, get_guider, simulate, mocker):
+    """A guider that runs the Gaia queries in other processes.
+
+    Returns the simulated field, the guider, and the ID of the processes used.
+
+    """
+
+    field = simulate(ra_error=0.5, dec_error=-0.6)
+    guider = get_guider(field)
+
+    pids: list[int] = []
+
+    async def run(fn, *args, executor=None, timeout=None, **kwargs):
+        if fn == guider.extractor.process:
+            return fn(*args, **kwargs)
+
+        assert executor == "process" and timeout == 20
+        pid, result = await run_in_executor(
+            run_with_database,
+            field,
+            partial(fn, *args, **kwargs),
+            executor=executor,
+            timeout=timeout,
+        )
+        pids.append(pid)
+        return result
+
+    mocker.patch.object(cherno.guider, "run_in_executor", new=run)
+
+    return field, guider, pids
+
+
+@BOTH
+@pytest.mark.parametrize("use_astrometry_net", [True, False])
+async def test_gaia_processes(
+    observatory: str,
+    command,
+    gaia_guider,
+    get_guider,
+    use_astrometry_net: bool,
+):
+    """The solution is the same if the queries run in other processes."""
+
+    field, guider, pids = gaia_guider
+    images = {ii: field.write_images(ii, simulate_data=False) for ii in [1, 2]}
+
+    async def process(guider: Guider, exposure_no: int = 1):
+        return await guider.process(
+            command,
+            images[exposure_no],
+            use_astrometry_net=use_astrometry_net,
+            correct=False,
+            write_proc=False,
+        )
+
+    solution = await process(guider)
+
+    assert solution.valid_solution
+    assert len(pids) == (1 if use_astrometry_net else 7)
+    assert os.getpid() not in pids
+
+    # The object that comes from the other process is used for the next exposure.
+    assert guider.solve_pointing is not None
+    assert len(guider.solve_pointing.matchedSources) > 0
+    n_pids = len(pids)
+    assert (await process(guider, 2)).valid_solution
+    assert len(pids) == n_pids
+
+    # This guider runs everything in this process.
+    expected = await process(get_guider(field))
+    for name in ["delta_ra", "delta_dec", "delta_rot", "delta_scale", "rms"]:
+        value = getattr(expected, name)
+        assert getattr(solution, name) == pytest.approx(value, abs=1e-5)
+
+
+@pytest.mark.parametrize("use_astrometry_net", [True, False])
+async def test_gaia_timeout(command, get_guider, simulate, mocker, use_astrometry_net):
+    """If the database does not reply the guider fails but the actor is not blocked."""
+
+    field = simulate()
+    guider = get_guider(field)
+
+    async def run(fn, *args, executor=None, timeout=None, **kwargs):
+        if fn == guider.extractor.process:
+            return fn(*args, **kwargs)
+        return await run_in_executor(run_forever, executor=executor, timeout=timeout)
+
+    mocker.patch.object(cherno.guider, "run_in_executor", new=run)
+    config["guider"]["gaia_timeout"] = 0.5
+
+    task = asyncio.create_task(
+        guider.process(
+            command,
+            field.write_images(simulate_data=False),
+            use_astrometry_net=use_astrometry_net,
+            write_proc=False,
+        )
+    )
+
+    if use_astrometry_net:
+        with pytest.raises(ChernoError, match="fitting the Gaia sources.+timed out"):
+            await task
+    else:
+        # In this case it is a warning, and there is no solution.
+        assert not (await task).valid_solution
+        assert "timed out" in str([reply.message for reply in command.replies])
+
+    assert guider.solve_pointing is None
+    command.send_command.assert_not_called()
+
+
+async def test_gaia_no_reply():
+    """Tests the query with a server that accepts the connection but never replies."""
+
+    # The system accepts the connections but nothing reads from them.
+    server = socket.create_server(("127.0.0.1", 0))
+    port = server.getsockname()[1]
+
+    max_lag = 0.0
+
+    async def measure_lag():
+        nonlocal max_lag
+        while True:
+            start = time.time()
+            await asyncio.sleep(0.01)
+            max_lag = max(max_lag, time.time() - start)
+
+    url = f"postgresql://user@127.0.0.1:{port}/db"
+    lag_task = asyncio.create_task(measure_lag())
+
+    with pytest.raises(ChernoError, match="timed out"):
+        await run_in_executor(
+            cherno.guider._query_gaia,
+            "SELECT 1",
+            url,
+            executor="process",
+            timeout=5,
+        )
+
+    lag_task.cancel()
+    server.close()
+
+    assert max_lag < 2
+
+
+async def test_gaia_no_connection():
+    """Errors from the database can be sent to the main process."""
+
+    with pytest.raises(OperationalError, match="refused"):
+        await run_in_executor(
+            cherno.guider._query_gaia,
+            "SELECT 1",
+            "postgresql://user@127.0.0.1:1/db",
+            executor="process",
+            timeout=30,
+        )

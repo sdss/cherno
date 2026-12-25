@@ -5,6 +5,7 @@
 ### ✨ Improved
 
 * [#39](https://github.com/sdss/cherno/pull/39): Extract the images in a persistent pool of six processes instead of creating a new pool for each image. Add `extraction.timeout` to the configuration (30 seconds by default). If the extraction takes longer, or a process dies, the command fails and the pool is replaced.
+* [#40](https://github.com/sdss/cherno/pull/40): Query the Gaia database, and fit the pointing with those sources, in a different process so that a slow or unresponsive database does not block the actor. Add `guider.gaia_timeout` to the configuration (20 seconds by default). Queries for several cameras now run at the same time.
 * Support Python 3.13 to 3.15. The version pins required by CentOS 7 now only apply to Python 3.12 and older.
 
 ### 🔧 Fixed

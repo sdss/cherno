@@ -113,6 +113,7 @@ guider:
   astrometry_net_odds: 9
   gaia_connection_string: postgresql://sdss_user@sdss5-db/chernodb
   gaia_connection_table: catalogdb.gaia_dr2_source_g19_2
+  gaia_timeout: 20
   gaia_phot_g_mean_mag_max: 19
   gaia_search_radius: 0.09
   gaia_use_cross_correlation_shift: true
