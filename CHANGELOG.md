@@ -2,9 +2,14 @@
 
 ## Next release
 
+### 🔧 Fixed
+
+* [#45](https://github.com/sdss/cherno/issues/45): Do not fail with the `sextractor` method if an image does not have detections, and do not loop forever with the `nreject` rejection method if there are only one or two.
+
 ### 💥 Breaking changes
 
 * [#48](https://github.com/sdss/cherno/pull/48): Require Python 3.12, NumPy 2, and `sdss-coordio` 1.19.0 or newer. The version pins for CentOS 7 have been removed. The `1.3.x` versions are the last ones that support it.
+* [#45](https://github.com/sdss/cherno/issues/45): Use polars instead of pandas. `ExtractionData.regions` is now a polars data frame. The tables in the `proc-` images and the CSV files do not change.
 
 ### ⚙️ Engineering
 

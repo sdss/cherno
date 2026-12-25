@@ -21,10 +21,9 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Coroutine, Literal
 
 import numpy
-import pandas
+import polars
 from astropy.io import fits
 from astropy.stats.sigma_clipping import SigmaClip
-from astropy.table import Table
 from astropy.wcs import WCS, FITSFixedWarning
 from scipy.spatial import KDTree
 from simple_pid.pid import PID
@@ -44,6 +43,13 @@ from coordio.utils import radec2wokxy
 
 from cherno import config, log
 from cherno.astrometry import AstrometryNet
+from cherno.dataframes import (
+    PANDAS_VERSION,
+    from_pandas,
+    read_sql,
+    to_pandas,
+    to_table,
+)
 from cherno.exceptions import ChernoError, CorrectionTimeoutError
 from cherno.extraction import Extraction, ExtractionData, PathLike, apply_calibs
 from cherno.lcotcc import apply_correction_lco
@@ -82,15 +88,24 @@ def _radec2wokxy_copy(*args, **kwargs):
 # coordio<=1.19.0 modifies in place the arrays that SolvePointing passes to
 # radec2wokxy. With pandas>=3 those arrays are read-only and the solution fails.
 # This can be removed once it is fixed in coordio.
-if int(pandas.__version__.split(".")[0]) >= 3:
+if PANDAS_VERSION >= 3:
     # The wrapper accepts any arguments so its signature does not match exactly.
     coordio.guide.radec2wokxy = _radec2wokxy_copy  # ty: ignore[invalid-assignment]
 
 
-def _query_gaia(query: str, connection_string: str) -> pandas.DataFrame:
+def _query_gaia(query: str, connection_string: str) -> polars.DataFrame:
     """Queries the Gaia database. Runs in a different process."""
 
-    return pandas.read_sql(query, connection_string)
+    # If there are no results the columns do not have a type.
+    return read_sql(query, connection_string).cast(polars.Float64)
+
+
+def _get_fit_rms(guider_fit: GuiderFit) -> dict[int, float]:
+    """Returns the fit RMS, in mm, for each camera. The key 0 is the global RMS."""
+
+    fit_rms = from_pandas(guider_fit.fit_rms, index="gfa_id")
+
+    return dict(fit_rms.select("gfa_id", "rms").iter_rows())
 
 
 def _count_matched(
@@ -383,23 +398,25 @@ class Guider:
         if converged:
             dfList = []
             for ex in ext_data:
-                regions = ex.regions.copy().reset_index(drop=True)
-                if len(regions) == 0:
+                if len(ex.regions) == 0:
                     continue
                 gfaNum = int(ex.camera.strip("gfa"))
-                regions["gfaNum"] = gfaNum
-                gain = ex.gain
-                regions["gain"] = gain
+                # By default integers are added with 32 bits.
+                gain_type = polars.Int64 if isinstance(ex.gain, int) else polars.Float64
+                regions = ex.regions.with_columns(
+                    gfaNum=polars.lit(gfaNum, polars.Int64),
+                    gain=polars.lit(ex.gain, gain_type),
+                )
                 dfList.append(regions)
 
-            df = pandas.concat(dfList).reset_index(drop=True)
+            df = polars.concat(dfList, how="diagonal_relaxed")
 
             # assert self.solve_pointing
             sp_guider_fit = self.solve_pointing.reSolve(
                 ex.exposure_no,
                 ex.obstime,
                 ex.exptime,
-                df,
+                to_pandas(df),
             )
 
             # assert self.solve_pointing
@@ -537,12 +554,12 @@ class Guider:
             # Report fit RMS. First value is the global fit RMS, then one for
             # each camera and a boolean indicating if that camera was used for the
             # global fit. If a camera was rejected the fit RMS is set to -999.
-            fit_rms = guider_fit.fit_rms
-            fit_rms_global = float(numpy.round(fit_rms.loc[0].rms * mm_to_arcsec, 4))
+            fit_rms = _get_fit_rms(guider_fit)
+            fit_rms_global = float(numpy.round(fit_rms[0] * mm_to_arcsec, 4))
             fit_rms_camera: list[int | float] = [fit_rms_global]
             for cid in range(1, 7):
-                if cid in fit_rms.index:
-                    this_fit_rms = numpy.round(fit_rms.loc[cid].rms * mm_to_arcsec, 4)
+                if cid in fit_rms:
+                    this_fit_rms = numpy.round(fit_rms[cid] * mm_to_arcsec, 4)
                     fit_rms_camera.append(float(this_fit_rms))
                 else:
                     fit_rms_camera.append(-999.0)
@@ -555,8 +572,8 @@ class Guider:
             # telescope is moving during an exposure.
             max_fit_rms = config["guider"]["max_fit_rms"]  # In arcsec
             if guider_fit:
-                fit_rms = guider_fit.fit_rms.loc[fit_cameras, "rms"] * mm_to_arcsec
-                if numpy.all(fit_rms > max_fit_rms):
+                cameras_rms = numpy.array([fit_rms[cid] for cid in fit_cameras])
+                if numpy.all(cameras_rms * mm_to_arcsec > max_fit_rms):
                     self.command.warning(
                         "The fit RMS of all the cameras exceeds "
                         "threshold values. Rejecting fit."
@@ -899,7 +916,7 @@ class Guider:
                         "median measured zeropoint of gaia sources",
                     )
                     header_updates.append(zptTuple)
-                    gaia_matches = self.solve_pointing.matchedSources.copy()
+                    gaia_matches = from_pandas(self.solve_pointing.matchedSources)
 
                 func = partial(
                     write_proc_image,
@@ -944,7 +961,7 @@ class Guider:
         for d in solved:
             if fit_all_detections:
                 regions = d.extraction_data.regions
-                pixels = regions.loc[:, ["x", "y"]].copy().values
+                pixels = regions.select("x", "y").to_numpy(writable=True)
             else:
                 pixels = None
             self.fitter.add_wcs(d.camera, d.wcs, d.obstime.jd, pixels=pixels)
@@ -985,7 +1002,9 @@ class Guider:
                 break
 
             sc = SigmaClip(fit_rms_sigma)
-            rms_clip = sc(guider_fit.fit_rms.loc[fit_cameras, "rms"])
+            fit_rms = _get_fit_rms(guider_fit)
+            cameras_rms = numpy.array([fit_rms[cid] for cid in fit_cameras])
+            rms_clip = sc(cameras_rms)
             assert isinstance(rms_clip, numpy.ma.MaskedArray)
 
             # All the camera fit RMS are within X sigma. Exit.
@@ -993,7 +1012,7 @@ class Guider:
                 break
 
             # Find the camera with the largest fit RMS and remove it. Redo the fit.
-            cam_max_rms = int(guider_fit.fit_rms.loc[fit_cameras, "rms"].idxmax())
+            cam_max_rms = fit_cameras[int(numpy.nanargmax(cameras_rms))]
 
             self.command.warning(
                 "Fit RMS found outlier detections. "
@@ -1040,7 +1059,7 @@ class Guider:
 
             solve_pointing.add_gimg(
                 d.path,
-                d.extraction_data.regions.copy(),
+                to_pandas(d.extraction_data.regions),
                 wcs,
                 d.extraction_data.gain,
             )
@@ -1260,9 +1279,9 @@ class Guider:
 
     async def _astrometry_one(self, ext_data: ExtractionData):
         if config["guider"]["astrometry_net_use_all_regions"]:
-            regions = ext_data.regions.copy()
+            regions = ext_data.regions
         else:
-            regions = ext_data.regions.loc[ext_data.regions.valid == 1].copy()
+            regions = ext_data.regions.filter(polars.col("valid") == 1)
 
         if self.astrometry._options.get("dir", None) is None:
             astrometry_dir = pathlib.Path(config["guider"]["astrometry_dir"])
@@ -1278,12 +1297,10 @@ class Guider:
         outfile_root = astrometry_dir / ext_data.path.stem
 
         # We use all detections, even invalid ones here.
-        xyls_df = regions.loc[:, ["x1", "y1", "flux"]].copy()
-
         # Rename columns to the names astrometry.net expects.
-        xyls_df.rename(columns={"x1": "x", "y1": "y"}, inplace=True)
+        xyls_df = regions.select(x="x1", y="y1", flux="flux")
 
-        gfa_xyls = Table.from_pandas(xyls_df)
+        gfa_xyls = to_table(xyls_df)
         gfa_xyls_path = outfile_root.with_suffix(".xyls")
         gfa_xyls.write(str(gfa_xyls_path), format="fits", overwrite=True)
 
@@ -1390,10 +1407,10 @@ class Guider:
 
         cam = guide_data.camera
 
-        regions = guide_data.extraction_data.regions.copy()
-        regions = regions.loc[regions.valid == 1]
+        regions = guide_data.extraction_data.regions
+        regions = regions.filter(polars.col("valid") == 1)
 
-        xy_regions = regions.loc[:, ["x1", "y1", "flux"]].copy()
+        xy_regions = regions.select("x1", "y1").to_numpy(writable=True)
 
         if len(xy_regions) < 4:
             self.command.warning(f"{cam}: too few sources. Cannot cross-match to Gaia.")
@@ -1444,7 +1461,7 @@ class Guider:
         else:
             gaia_stars = await run_in_executor(
                 _query_gaia,
-                f"SELECT * FROM {gaia_table_name} "
+                f"SELECT ra, dec FROM {gaia_table_name} "
                 "WHERE q3c_radial_query(ra, dec, "
                 f"{ccd_centre[0]}, {ccd_centre[1]}, {gaia_search_radius}) AND "
                 f"phot_g_mean_mag < {g_mag}",
@@ -1456,8 +1473,8 @@ class Guider:
 
         gaia_x, gaia_y = radec_to_gfa(
             self.observatory,
-            numpy.array(gaia_stars["ra"].values),
-            numpy.array(gaia_stars["dec"].values),
+            gaia_stars["ra"].to_numpy(writable=True),
+            gaia_stars["dec"].to_numpy(writable=True),
             cam_id,
             ra,
             dec,
@@ -1468,7 +1485,7 @@ class Guider:
             obstime_jd,
         )
 
-        gaia = numpy.vstack([gaia_x, gaia_y, gaia_stars.ra, gaia_stars.dec]).T
+        gaia = numpy.vstack([gaia_x, gaia_y, gaia_stars["ra"], gaia_stars["dec"]]).T
         gaia = gaia[
             (gaia[:, 0] >= 0)
             & (gaia[:, 0] < 2048)
@@ -1483,7 +1500,7 @@ class Guider:
         loop = asyncio.get_running_loop()
         cross_match_func = partial(
             cross_match,
-            xy_regions.values[:, :2],
+            xy_regions,
             gaia[:, 0:2],
             gaia[:, 2:],
             2048,
@@ -1503,7 +1520,7 @@ class Guider:
 
         n_matched = _count_matched(
             wcs,
-            xy_regions.values[:, :2],
+            xy_regions,
             gaia[:, 2:],
             acq_config.get("gaia_matched_distance", 5),
         )
@@ -1675,7 +1692,7 @@ def write_proc_image(
     bossExposing: bool = False,
     bossExpNum: int = -999,
     header_updates: list | None = None,
-    gaia_matches: pandas.DataFrame | None = None,
+    gaia_matches: polars.DataFrame | None = None,
 ):
     """Writes the processed image to disk."""
 
@@ -1717,11 +1734,11 @@ def write_proc_image(
     header["FLATFILE"] = flat_path
     header["DARKFILE"] = dark_path
 
-    rec = Table.from_pandas(guide_data.extraction_data.regions).as_array()
+    rec = to_table(guide_data.extraction_data.regions).as_array()
     proc_hdu.append(fits.BinTableHDU(rec, name="CENTROIDS"))
 
-    gfa_coords = calibration.gfaCoords.reset_index()
-    gfa_coords_rec = Table.from_pandas(gfa_coords).as_array()
+    gfa_coords = from_pandas(calibration.gfaCoords.reset_index())
+    gfa_coords_rec = to_table(gfa_coords).as_array()
     proc_hdu.append(fits.BinTableHDU(gfa_coords_rec, name="GFACOORD"))
 
     if guide_data.wcs is not None:
@@ -1735,7 +1752,7 @@ def write_proc_image(
         for kw, val, comment in header_updates:
             header[kw] = (val, comment)
     if gaia_matches is not None:
-        rec = Table.from_pandas(gaia_matches).as_array()
+        rec = to_table(gaia_matches).as_array()
         proc_hdu.append(fits.BinTableHDU(rec, name="GAIAMATCH"))
 
     header["SPEXPNG"] = (bossExposing, "BOSS spectrograph exposing")

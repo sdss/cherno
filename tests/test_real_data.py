@@ -26,6 +26,7 @@ from typing import Any
 
 import numpy
 import pandas
+import polars
 import pytest
 from astropy.coordinates import SkyCoord
 from astropy.io import fits
@@ -37,6 +38,7 @@ from coordio import calibration
 import cherno.extraction
 import cherno.guider
 from cherno import config
+from cherno.dataframes import from_pandas
 from cherno.extraction import Extraction, ExtractionData
 from cherno.guider import AstrometricSolution, Guider
 
@@ -55,14 +57,14 @@ class RealExposure:
         self.exposure_no = int(exposure_no)
 
         self.headers: dict[int, fits.Header] = {}
-        self.regions: dict[int, pandas.DataFrame] = {}
+        self.regions: dict[int, polars.DataFrame] = {}
         self.wcs: dict[int, fits.Header] = {}
 
         with fits.open(DATA / f"{name}.fits.gz") as hdul:
             for camera in CAMERAS:
                 hdu = hdul[f"GFA{camera}"]
                 self.headers[camera] = hdu.header.copy()
-                self.regions[camera] = Table(hdu.data).to_pandas()
+                self.regions[camera] = from_pandas(Table(hdu.data).to_pandas())
                 if f"WCS{camera}" in hdul:
                     header = hdul[f"WCS{camera}"].header.copy()
                     self.wcs[camera] = header
@@ -117,9 +119,9 @@ class RealExposure:
             field_dec=header["DECFIELD"],
             field_pa=header["FIELDPA"],
             algorithm="marginal",
-            regions=regions.copy(),
+            regions=regions,
             nregions=len(regions),
-            nvalid=int((regions.valid == 1).sum()),
+            nvalid=int((regions["valid"] == 1).sum()),
             fwhm_median=header["FWHM"],
             focus_offset=0.0,
             gain=header["GAIN"],
@@ -288,25 +290,24 @@ def test_extraction(observatory: str, name: str, tmp_path: pathlib.Path, mocker)
     shutil.copy(DATA / path.name, path)
 
     with fits.open(path) as hdul:
-        expected = Table(hdul["CENTROIDS"].data).to_pandas()
+        expected = from_pandas(Table(hdul["CENTROIDS"].data).to_pandas())
         size = hdul["RAW"].data.shape[0]
 
     data = Extraction(observatory, method="marginal").process(path)
 
     # Exclude the stars near the borders, which cannot be fit in the section.
-    inside = ((expected[["x", "y"]] > 60) & (expected[["x", "y"]] < size - 60)).all(
-        axis=1
-    )
-    expected = expected.loc[inside]
+    inside = polars.all_horizontal(polars.col("x", "y").is_between(60, size - 60))
+    expected = expected.filter(inside)
     assert len(expected) > 5
 
     # Do not compare x1 and y1. Since the axes are swapped (see #31), they can change by
     # one pixel when x or y are close to an integer.
-    for _, star in expected.iterrows():
-        distance = numpy.hypot(data.regions.x - star.x, data.regions.y - star.y)
+    regions = data.regions
+    for star in expected.iter_rows(named=True):
+        distance = numpy.hypot(regions["x"] - star["x"], regions["y"] - star["y"])
         assert distance.min() < 0.1
 
-        found = data.regions.loc[distance.idxmin()]
-        assert found.fwhm == pytest.approx(star.fwhm, abs=0.1)
-        assert found.flux == pytest.approx(star.flux, rel=0.03)
-        assert found.valid == star.valid
+        found = regions.row(int(numpy.argmin(distance)), named=True)
+        assert found["fwhm"] == pytest.approx(star["fwhm"], abs=0.1)
+        assert found["flux"] == pytest.approx(star["flux"], rel=0.03)
+        assert found["valid"] == star["valid"]

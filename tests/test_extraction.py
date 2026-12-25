@@ -14,7 +14,7 @@ import pathlib
 import pickle
 
 import numpy
-import pandas
+import polars
 import pytest
 from astropy.io import fits
 
@@ -83,16 +83,16 @@ def test_centroids(observatory: str, create_image, method: str):
 
     # Regions are sorted by descending flux.
     regions = data.regions
-    assert numpy.all(numpy.diff(regions.flux) < 0)
+    assert numpy.all(numpy.diff(regions["flux"]) < 0)
 
     order = numpy.argsort(-PEAK)
-    assert regions.x.to_numpy() == pytest.approx(X[order], abs=0.05)
-    assert regions.y.to_numpy() == pytest.approx(Y[order], abs=0.05)
+    assert regions["x"].to_numpy() == pytest.approx(X[order], abs=0.05)
+    assert regions["y"].to_numpy() == pytest.approx(Y[order], abs=0.05)
 
     sigma = 1.3 / config["pixel_scale"] * FWHM_TO_SIGMA
     flux = 2 * numpy.pi * sigma**2 * AXIS_RATIO * PEAK[order]
     column = "aperflux" if method == "marginal" else "flux"
-    assert regions[column].to_numpy(dtype=float) == pytest.approx(flux, rel=0.05)
+    assert regions[column].to_numpy() == pytest.approx(flux, rel=0.05)
 
 
 @pytest.mark.parametrize(
@@ -117,8 +117,8 @@ def test_centroids_x1_y1(create_image, method: str, tolerance: float):
     regions = Extraction("APO", method=method).process(create_image()).regions
 
     order = numpy.argsort(-PEAK)
-    x1 = regions.x1.to_numpy(dtype=float)
-    y1 = regions.y1.to_numpy(dtype=float)
+    x1 = regions["x1"].to_numpy()
+    y1 = regions["y1"].to_numpy()
 
     assert x1 == pytest.approx(X[order], abs=tolerance)
     assert y1 == pytest.approx(Y[order], abs=tolerance)
@@ -159,9 +159,9 @@ def test_metadata(observatory: str, create_image):
     assert data.obstime.scale == "tai"
     assert data.obstime.iso == "2026-01-15 08:00:07.500"
 
-    assert set(data.regions.mjd) == {MJD}
-    assert set(data.regions.exposure) == {12}
-    assert set(data.regions.camera) == {3}
+    assert set(data.regions["mjd"]) == {MJD}
+    assert set(data.regions["exposure"]) == {12}
+    assert set(data.regions["camera"]) == {3}
 
 
 @METHODS
@@ -171,9 +171,9 @@ def test_output_files(create_image, method: str):
     data = Extraction("APO", method=method).process(path, plot=True)
 
     root = path.parent / "extraction"
-    table = pandas.read_csv(root / "gimg-gfa1n-0012.csv")
+    table = polars.read_csv(root / "gimg-gfa1n-0012.csv")
     assert len(table) == data.nregions
-    assert table.x.to_numpy() == pytest.approx(data.regions.x.to_numpy())
+    assert table["x"].to_numpy() == pytest.approx(data.regions["x"].to_numpy())
 
     plots = {pp.name for pp in root.glob("*.pdf")}
     if method == "marginal":
@@ -185,6 +185,25 @@ def test_output_files(create_image, method: str):
         }
 
 
+def test_csv_index(create_image):
+    """The first column of the CSV file is the order in which stars are detected."""
+
+    path = create_image()
+    order = {}
+    for method in ["marginal", "sextractor"]:
+        data = Extraction("APO", method=method).process(path)
+        assert "regions_id" not in data.regions.columns
+
+        table = polars.read_csv(path.parent / "extraction" / "gimg-gfa1n-0012.csv")
+        assert table.columns[0] == ("" if method == "marginal" else "regions_id")
+        assert table.columns[1:] == data.regions.columns
+        order[method] = table[:, 0].to_list()
+
+    # SExtractor detects the stars from bottom to top. They are sorted by flux.
+    assert order["sextractor"] == numpy.argsort(numpy.argsort(Y))[::-1].tolist()
+    assert order["marginal"] == order["sextractor"]
+
+
 def test_output_dir_absolute(create_image, tmp_path: pathlib.Path):
     output_dir = tmp_path / "output"
 
@@ -193,12 +212,13 @@ def test_output_dir_absolute(create_image, tmp_path: pathlib.Path):
     assert (output_dir / "gimg-gfa1n-0012.csv").exists()
 
 
-def test_no_stars(create_image):
-    data = Extraction("APO").process(create_image(x=[], y=[], peak=[]))
+@METHODS
+def test_no_stars(create_image, method: str):
+    data = Extraction("APO", method=method).process(create_image(x=[], y=[], peak=[]))
 
     assert data.nregions == data.nvalid == 0
     assert data.fwhm_median == -999.0
-    assert "x1" in data.regions and "fwhm_valid" in data.regions
+    assert {"x1", "fwhm_valid"} <= set(data.regions.columns)
 
 
 def test_extract_marginal_fails(create_image, mocker):
@@ -235,8 +255,8 @@ def test_marginal_fit_not_valid(create_image, mocker):
 
     assert data.nregions == 5
     assert data.nvalid == 4
-    assert data.regions.valid.tolist() == [0, 1, 1, 1, 1]
-    assert data.regions.fwhm_valid.iloc[0] == 0
+    assert data.regions["valid"].to_list() == [0, 1, 1, 1, 1]
+    assert data.regions["fwhm_valid"][0] == 0
 
 
 def test_max_detections(create_image):
@@ -245,7 +265,7 @@ def test_max_detections(create_image):
 
     # Keeps the brightest detections.
     assert data.nregions == 3
-    assert sorted(data.regions.x) == pytest.approx(sorted(X[-3:]), abs=0.05)
+    assert sorted(data.regions["x"]) == pytest.approx(sorted(X[-3:]), abs=0.05)
 
 
 def test_border_detections(create_image):
@@ -298,7 +318,7 @@ def test_calibrations(create_image, tmp_path: pathlib.Path):
 
     data = Extraction("APO").process(raw_path)
     assert data.nvalid == len(X)
-    assert sorted(data.regions.x) == pytest.approx(sorted(X), abs=0.05)
+    assert sorted(data.regions["x"]) == pytest.approx(sorted(X), abs=0.05)
 
 
 def test_invalid_method():
@@ -319,18 +339,15 @@ def get_regions(**kwargs):
     """Creates a data frame with regions for testing the rejection."""
 
     fwhm = numpy.array([1.50, 1.51, 1.49, 1.52, 1.48, 1.50, 1.51, 1.49, 1.50, 5.0])
-    regions = pandas.DataFrame(
-        {
-            "a": 3.3,
-            "b": 3.0,
-            "cpeak": 10000.0,
-            "fwhm": fwhm,
-            "valid": 1,
-            "fwhm_valid": 1,
-        }
+    regions = polars.DataFrame({"fwhm": fwhm}).with_columns(
+        a=polars.lit(3.3),
+        b=polars.lit(3.0),
+        cpeak=polars.lit(10000.0),
+        valid=polars.lit(1, polars.Int64),
+        fwhm_valid=polars.lit(1, polars.Int64),
     )
     for key, value in kwargs.items():
-        regions.loc[0, key] = value
+        regions[0, key] = value
 
     return regions
 
@@ -348,26 +365,36 @@ def test_reject_sigclip(values: dict):
     regions = Extraction("APO").reject(get_regions(**values))
 
     # The first one is invalid because of the shape and the last one is an outlier.
-    assert regions.fwhm_valid.tolist() == [0] + [1] * 8 + [0]
+    assert regions["fwhm_valid"].to_list() == [0] + [1] * 8 + [0]
 
 
 def test_reject_nreject():
     extraction = Extraction("APO", rejection_method="nreject", nreject=[1, 2])
     regions = extraction.reject(get_regions())
 
-    valid = regions.loc[regions.fwhm_valid == 1]
+    valid = regions.filter(polars.col("fwhm_valid") == 1)
     assert len(valid) == 7
-    assert valid.fwhm.min() == 1.49
-    assert valid.fwhm.max() == 1.51
+    assert valid["fwhm"].min() == 1.49
+    assert valid["fwhm"].max() == 1.51
 
 
 def test_reject_nreject_few_regions():
     """The number of regions rejected is reduced until there are some left."""
 
     extraction = Extraction("APO", rejection_method="nreject", nreject=4)
-    regions = extraction.reject(get_regions().iloc[0:5].copy())
+    regions = extraction.reject(get_regions()[0:5])
 
-    assert regions.fwhm_valid.sum() == 1
+    assert regions["fwhm_valid"].sum() == 1
+
+
+@pytest.mark.parametrize("n_regions", [1, 2])
+def test_reject_nreject_all_rejected(n_regions: int):
+    """Does not loop forever if there are not enough regions to reject any."""
+
+    extraction = Extraction("APO", rejection_method="nreject", nreject=[2, 3])
+    regions = extraction.reject(get_regions()[0:n_regions])
+
+    assert regions["fwhm_valid"].to_list() == [1] * n_regions
 
 
 def test_reject_invalid_method():
@@ -376,11 +403,11 @@ def test_reject_invalid_method():
 
 
 def test_calculate_fwhm_from_ellipse():
-    regions = pandas.DataFrame({"a": [3.0], "b": [3.0]})
+    regions = polars.DataFrame({"a": [3.0], "b": [3.0]})
     result = calculate_fwhm_from_ellipse(regions, pixel_scale=0.2)
 
-    assert result.fwhm[0] == pytest.approx(0.2 * 3 / FWHM_TO_SIGMA)
-    assert "fwhm" not in regions
+    assert result["fwhm"][0] == pytest.approx(0.2 * 3 / FWHM_TO_SIGMA)
+    assert "fwhm" not in regions.columns
 
 
 def test_multiprocess(mocker):

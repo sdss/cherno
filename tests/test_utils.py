@@ -26,7 +26,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import numpy
-import pandas
+import polars
 import pytest
 from click.testing import CliRunner
 
@@ -55,7 +55,7 @@ def get_focus_data(path: pathlib.Path, best: float = 40.0, noise: float = 0.0):
     data = []
     for ii, offset in enumerate(FOCUS_OFFSETS):
         fwhm = 1.2 + 1e-5 * (offset - best) ** 2 + rng.normal(0, noise, 20)
-        regions = pandas.DataFrame({"fwhm": fwhm, "fwhm_valid": 1})
+        regions = polars.DataFrame({"fwhm": fwhm, "fwhm_valid": [1] * len(fwhm)})
         data.append(
             SimpleNamespace(
                 camera=f"gfa{ii + 1}",
@@ -92,10 +92,14 @@ def test_focus_fit_noise(tmp_path: pathlib.Path):
 
 def test_focus_fit_ignores_invalid(tmp_path: pathlib.Path):
     data = get_focus_data(tmp_path)
-    data[0].regions.loc[0:10, ["fwhm", "fwhm_valid"]] = (10, 0)
-    data[1].regions["fwhm"] = 10
+    invalid = polars.int_range(polars.len()) <= 10
+    data[0].regions = data[0].regions.with_columns(
+        fwhm=polars.when(invalid).then(10.0).otherwise("fwhm"),
+        fwhm_valid=polars.when(invalid).then(0).otherwise("fwhm_valid"),
+    )
+    data[1].regions = data[1].regions.with_columns(fwhm=polars.lit(10.0))
     data[1].fwhm_median = -999.0
-    data[2].regions["fwhm_valid"] = 0
+    data[2].regions = data[2].regions.with_columns(fwhm_valid=polars.lit(0))
 
     assert focus_fit(data)[1] == pytest.approx(40)
 
@@ -105,8 +109,10 @@ def test_focus_fit_weights(tmp_path: pathlib.Path):
 
     data = get_focus_data(tmp_path)
     for camera_data in data:
-        camera_data.regions["residual_fit"] = 0.01
-        camera_data.regions.loc[0, ["fwhm", "residual_fit"]] = (5, 100)
+        regions = camera_data.regions.with_columns(residual_fit=polars.lit(0.01))
+        regions[0, "fwhm"] = 5.0
+        regions[0, "residual_fit"] = 100.0
+        camera_data.regions = regions
 
     assert focus_fit(data)[1] == pytest.approx(40, abs=0.1)
 
