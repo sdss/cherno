@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 import matplotlib.pyplot as plt
 import numpy
+import polars
 import seaborn
 
 from coordio.exceptions import CoordIOUserWarning
@@ -285,22 +286,22 @@ def focus_fit(
     weights = []
 
     for e_d in e_data:
-        valid = e_d.regions.loc[e_d.regions.fwhm_valid == 1]
+        valid = e_d.regions.filter(polars.col("fwhm_valid") == 1)
         if len(valid) == 0 or e_d.fwhm_median < 0:
             continue
 
         cam += [int(e_d.camera[-1])] * len(valid)
         x += [e_d.focus_offset] * len(valid)
 
-        y += valid.fwhm.values.tolist()
+        y += valid["fwhm"].to_list()
 
         # Calculate the weights as the inverse variance of the FWHM measurement.
         # Also add a subjective estimation of how reliable each camera is.
-        if "residual_fit" in e_d.regions:
-            residual_fit = valid["residual_fit"]
+        if "residual_fit" in e_d.regions.columns:
+            residual_fit = valid["residual_fit"].to_numpy()
             ivar = 1 / (residual_fit**2)
             ivar_camera = config["cameras"]["focus_weight"][e_d.camera] * ivar
-            weights += ivar_camera.values.tolist()
+            weights += ivar_camera.tolist()
         else:
             weights += [1.0] * len(valid)
 

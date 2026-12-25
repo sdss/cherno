@@ -21,6 +21,7 @@ from typing import Any, Callable
 
 import numpy
 import pandas
+import polars.testing
 import pytest
 from sqlalchemy.exc import OperationalError
 
@@ -293,7 +294,7 @@ async def test_extraction_processes(command, calibs, simulate, mocker):
     assert data[0].focus_offset == 1234
 
     local = guider.extractor.process(images[0])
-    pandas.testing.assert_frame_equal(data[0].regions, local.regions)
+    polars.testing.assert_frame_equal(data[0].regions, local.regions)
 
 
 async def test_extraction_timeout(command, calibs, simulate):

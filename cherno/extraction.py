@@ -20,7 +20,8 @@ from typing import Any, TypeVar
 
 import matplotlib.pyplot as plt
 import numpy
-import pandas
+import polars
+import polars.selectors as cs
 import seaborn
 import sep  # ty: ignore[import-not-found]  # Compiled extension without stubs.
 from astropy.io import fits
@@ -31,6 +32,7 @@ from matplotlib.patches import Ellipse
 from coordio.extraction import extract_marginal
 
 from cherno import config
+from cherno.dataframes import from_pandas
 from cherno.utils import get_mp_context, set_worker_config
 
 
@@ -71,7 +73,7 @@ class ExtractionData:
     field_dec: float
     field_pa: float
     algorithm: str
-    regions: pandas.DataFrame = field(default_factory=pandas.DataFrame)
+    regions: polars.DataFrame = field(default_factory=polars.DataFrame)
     nregions: int = 0
     nvalid: int = 0
     fwhm_median: float = -999.0
@@ -153,20 +155,20 @@ class Extraction:
         else:
             raise ValueError(f"Invalid extraction method {self.method}")
 
-        regions["mjd"] = mjd
-        regions["exposure"] = exp_no
-        regions["camera"] = cam_no
-
-        regions["fwhm_valid"] = 1
-        regions.loc[regions.valid == 0, "fwhm_valid"] = 0
+        regions = regions.with_columns(
+            mjd=polars.lit(mjd, polars.Int64),
+            exposure=polars.lit(exp_no, polars.Int64),
+            camera=polars.lit(cam_no, polars.Int64),
+            fwhm_valid=(polars.col("valid") != 0).cast(polars.Int64),
+        )
 
         if len(regions) > 0 and self.params["rejection_method"] is not None:
-            self.reject(regions)
+            regions = self.reject(regions)
 
-        fwhm_valid = regions.loc[regions.fwhm_valid == 1]
+        fwhm_valid = regions.filter(polars.col("fwhm_valid") == 1)
 
         if len(fwhm_valid) > 0:
-            perc_25 = numpy.percentile(fwhm_valid.fwhm, 25)
+            perc_25 = numpy.percentile(fwhm_valid["fwhm"].to_numpy(), 25)
             fwhm_median_round = float(numpy.round(perc_25, 3))
 
             # Prevent NaNs here since this is output to the headers.
@@ -174,6 +176,10 @@ class Extraction:
                 fwhm_median_round = -999.0
         else:
             fwhm_median_round = -999.0
+
+        # The original order of the detections is only saved to the CSV file.
+        csv_regions = regions
+        regions = regions.drop("regions_id")
 
         extraction_data = ExtractionData(
             str(image),
@@ -190,7 +196,7 @@ class Extraction:
             algorithm=self.method,
             regions=regions,
             nregions=len(regions),
-            nvalid=sum(regions.valid == 1),
+            nvalid=int((regions["valid"] == 1).sum()),
             fwhm_median=fwhm_median_round,
             focus_offset=config["cameras"]["focus_offset"][camera],
             gain=header["GAIN"],
@@ -201,7 +207,13 @@ class Extraction:
         output_file = self._get_output_path(path).with_suffix(".csv")
         output_file.unlink(missing_ok=True)
 
-        regions.to_csv(str(output_file))
+        if self.method == "marginal":
+            # For this method the column does not have a name.
+            csv_regions = csv_regions.rename({"regions_id": ""})
+
+        # Leave the missing values empty.
+        csv_regions.with_columns(cs.float().fill_nan(None)).write_csv(output_file)
+
         return extraction_data
 
     def multiprocess(
@@ -266,23 +278,23 @@ class Extraction:
             err=back.globalrms,
         )
 
-        regions = pandas.DataFrame(regions)
-        regions.index.set_names("regions_id", inplace=True)
-        regions.loc[:, "valid"] = 0
+        regions = polars.DataFrame({col: regions[col] for col in regions.dtype.names})
+        regions = regions.with_row_index("regions_id")
 
         min_npix = self.params["sextractor"]["min_npix"]
-        if len(regions) > 0:
-            regions.loc[regions.npix > min_npix, "valid"] = 1
+        regions = regions.with_columns(
+            valid=(polars.col("npix") > min_npix).cast(polars.Int64)
+        )
 
-            # Keep only detectons with flux and sort them by highest flux first.
-            regions.dropna(subset=["flux"], inplace=True)
-            regions.sort_values("flux", inplace=True, ascending=False)
+        # Keep only detectons with flux and sort them by highest flux first.
+        regions = regions.filter(polars.col("flux").is_not_nan())
+        regions = regions.sort("flux", descending=True, maintain_order=True)
 
         regions = calculate_fwhm_from_ellipse(regions, self.pixel_scale)
 
         # Copy x,y columns as x1,y1. Guider expects those columns regardless of the
         # extraction method.
-        regions[["x1", "y1"]] = regions.loc[:, ["x", "y"]]
+        regions = regions.with_columns(x1="x", y1="y")
 
         if plot:
             data_back = data - back.back()
@@ -325,7 +337,12 @@ class Extraction:
         # Build an empty DF with the expected  columns to return in case
         # extract_marginal fails.
         default_columns = ["x1", "y1", "flux", "fwhm", "valid"]
-        mock_regions = pandas.DataFrame([], columns=default_columns)
+        mock_regions = polars.DataFrame(
+            schema={
+                "regions_id": polars.Int64,
+                **{column: polars.Float64 for column in default_columns},
+            }
+        )
 
         # Calculate a 5 arcsecond radius in pixels for aperture photometry
         aper_radius = 5.0 / config["pixel_scale"]
@@ -346,36 +363,53 @@ class Extraction:
         if len(regions) == 0:
             return mock_regions
 
-        # Reject detections in which any of the marginal fits failed.
-        valid = regions.loc[:, ["xfitvalid", "yfitvalid"]].all(1).astype(int)
-        regions["valid"] = valid
+        # coordio uses the index to indicate the original order of the detections.
+        regions = from_pandas(regions, index="regions_id")
 
-        # Calculate FWHM
-        regions["fwhm"] = regions.loc[:, ["xstd", "ystd"]].mean(axis=1)
-        regions["fwhm"] *= gaussian_sigma_to_fwhm * self.pixel_scale
+        # Calculate the mean width ignoring the axes for which it is not defined.
+        std = polars.mean_horizontal(polars.col("xstd", "ystd").fill_nan(None))
+        std = std.fill_null(numpy.nan)
 
-        return regions
+        return regions.with_columns(
+            # Reject detections in which any of the marginal fits failed.
+            valid=polars.all_horizontal(polars.col("xfitvalid", "yfitvalid") != 0).cast(
+                polars.Int64
+            ),
+            fwhm=std * (gaussian_sigma_to_fwhm * self.pixel_scale),
+        )
 
-    def reject(self, regions: pandas.DataFrame):
-        """Rejects invalid FHWM measurements."""
+    def reject(self, regions: polars.DataFrame) -> polars.DataFrame:
+        """Rejects invalid FHWM measurements.
+
+        Returns a copy of the data frame in which ``fwhm_valid`` is zero for the
+        regions that have been rejected.
+
+        """
+
+        def set_invalid(mask: numpy.ndarray):
+            fwhm_valid = numpy.where(mask, 0, regions["fwhm_valid"].to_numpy())
+            return regions.with_columns(fwhm_valid=fwhm_valid)
 
         method = self.params.get("rejection_method", "sigclip")
 
         if self.method in ["sextractor", "marginal"]:
             # Filter out bad FWHM values.
-            ecc = numpy.sqrt(regions.a**2 - regions.b**2) / regions.a
-            filter = (regions.cpeak < 60000) & (ecc < 0.8) & (ecc > 0.05)
-            regions.loc[~filter, "fwhm_valid"] = 0
+            a = regions["a"].to_numpy()
+            b = regions["b"].to_numpy()
+            cpeak = regions["cpeak"].to_numpy()
+
+            ecc = numpy.sqrt(a**2 - b**2) / a
+            regions = set_invalid(~((cpeak < 60000) & (ecc < 0.8) & (ecc > 0.05)))
 
         if method == "sigclip":
             fwhm = numpy.ma.array(
-                regions.fwhm.values,
-                mask=((regions.valid == 0) | (regions.fwhm_valid == 0)),
+                regions["fwhm"].to_numpy(),
+                mask=(regions["valid"] == 0) | (regions["fwhm_valid"] == 0),
             )
             sigma = self.params.get("reject_sigma", 3.0)
             sigma_clip = SigmaClip(sigma, cenfunc="median")
             masked: Any = sigma_clip(fwhm, masked=True)
-            regions.loc[masked.mask, "fwhm_valid"] = 0
+            regions = set_invalid(numpy.ma.getmaskarray(masked))
 
         elif method == "nreject":
             nreject = self.params.get("nreject", 3)
@@ -383,17 +417,18 @@ class Extraction:
                 nreject = [int(nreject), int(nreject)]
             nreject = numpy.array(nreject, dtype=int)
 
-            regions_sorted = regions.sort_values("fwhm", ascending=True)
+            regions_sorted = numpy.argsort(regions["fwhm"].to_numpy())
 
             while True:
                 # Ensure we get at least some valid targets.
-                valid = regions_sorted.iloc[nreject[0] : -nreject[1]]
+                last = max(len(regions) - nreject[1], 0)
+                valid = regions_sorted[nreject[0] : last]
                 if len(valid) > 0:
                     break
                 else:
                     nreject = nreject // 2
 
-            regions.loc[~regions.index.isin(valid.index), "fwhm_valid"] = 0
+            regions = set_invalid(~numpy.isin(numpy.arange(len(regions)), valid))
 
         else:
             raise ValueError(f"Invalid rejection method {method!r}.")
@@ -402,7 +437,7 @@ class Extraction:
 
     def plot_regions(
         self,
-        regions: pandas.DataFrame,
+        regions: polars.DataFrame,
         data: numpy.ndarray,
         path: pathlib.Path,
         vmin: float,
@@ -428,12 +463,12 @@ class Extraction:
         ax.imshow(data, origin="lower", cmap="gray", vmin=vmin, vmax=vmax)
 
         if only_valid:
-            regions = regions.loc[regions.valid == 1]
+            regions = regions.filter(polars.col("valid") == 1)
 
         # Centroids
         ax.scatter(
-            regions[xcen_col],
-            regions[ycen_col],
+            regions[xcen_col].to_numpy(),
+            regions[ycen_col].to_numpy(),
             marker="x",
             s=6,
             c="b",
@@ -441,7 +476,7 @@ class Extraction:
         )
 
         # Ellipses colour-coded by FWHM
-        for _, region in regions.iterrows():
+        for region in regions.iter_rows(named=True):
             ell = Ellipse(
                 (region[xcen_col], region[ycen_col]),
                 region[b_col] * 2 * factor,
@@ -462,7 +497,7 @@ class Extraction:
 
 
 def calculate_fwhm_from_ellipse(
-    regions: pandas.DataFrame,
+    regions: polars.DataFrame,
     pixel_scale: float,
     a_col: str = "a",
     b_col: str = "b",
@@ -472,7 +507,7 @@ def calculate_fwhm_from_ellipse(
     Parameters
     ----------
     regions
-        The pandas data frame with the list of regions. Usually an output from
+        The polars data frame with the list of regions. Usually an output from
         ``sep``. Must include columns ``valid``, ``a``, and ``b``.
     pixel_scale
         The pixel scale in arcsec per pixel.
@@ -489,10 +524,9 @@ def calculate_fwhm_from_ellipse(
 
     """
 
-    fwhm_pixel = 2 * (numpy.log(2) * (regions[a_col] ** 2 + regions[b_col] ** 2)) ** 0.5
-    fwhm = pixel_scale * fwhm_pixel
+    a = regions[a_col].to_numpy()
+    b = regions[b_col].to_numpy()
 
-    regions = regions.copy()
-    regions["fwhm"] = fwhm
+    fwhm_pixel = 2 * (numpy.log(2) * (a**2 + b**2)) ** 0.5
 
-    return regions
+    return regions.with_columns(fwhm=pixel_scale * fwhm_pixel)
