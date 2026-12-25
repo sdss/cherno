@@ -272,7 +272,8 @@ async def test_extraction_processes(command, calibs, simulate, mocker):
     # Without the correct calibration files the extraction would fail.
     config["cameras"]["focus_offset"]["gfa1"] = 1234
 
-    guider = Guider("APO", command=command)
+    astrometry: Any = FakeAstrometryNet(field)
+    guider = Guider("APO", command=command, astrometry=astrometry)
     check = mocker.patch.object(guider, "try_rapid_solve", side_effect=ChernoError)
 
     with pytest.raises(ChernoError):
@@ -291,10 +292,14 @@ async def test_extraction_processes(command, calibs, simulate, mocker):
 async def test_extraction_timeout(command, calibs, simulate):
     """If the extraction gets stuck the guider fails instead of hanging."""
 
-    images = simulate().write_images()
+    field = simulate()
+    images = field.write_images()
     config["extraction"]["timeout"] = 0.001
 
+    astrometry: Any = FakeAstrometryNet(field)
+    guider = Guider("APO", command=command, astrometry=astrometry)
+
     with pytest.raises(ChernoError, match="timed out"):
-        await Guider("APO", command=command).process(command, images)
+        await guider.process(command, images)
 
     command.send_command.assert_not_called()
