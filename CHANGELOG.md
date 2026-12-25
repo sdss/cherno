@@ -1,5 +1,16 @@
 # Changelog
 
+## Next release
+
+### 💥 Breaking changes
+
+* [#48](https://github.com/sdss/cherno/pull/48): Require Python 3.12, NumPy 2, and `sdss-coordio` 1.19.0 or newer. The version pins for CentOS 7 have been removed. The `1.3.x` versions are the last ones that support it.
+
+### ⚙️ Engineering
+
+* Run the tests on the `1.4.x` branch.
+
+
 ## 1.3.0b1 - December 24, 2026
 
 ### ✨ Improved

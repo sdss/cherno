@@ -90,7 +90,6 @@ def command(actor, mocker, monkeypatch):
     send_command = mocker.AsyncMock()
     send_command.return_value.status.did_fail = False
 
-    # mocker.patch.object() does not work with commands in Python 3.11 and older.
     monkeypatch.setattr(command, "send_command", send_command)
 
     # The guider only corrects while it is not idle.

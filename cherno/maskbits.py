@@ -30,10 +30,7 @@ class GuiderStatus(Flag):
     def get_names(self):
         """Returns a list of active bit names."""
 
-        # In Python 3.10 iterating over a flag also returns the composite NON_IDLE.
-        bits = [bit for bit in GuiderStatus if bit is not GuiderStatus.NON_IDLE]
-
-        return [bit.name for bit in bits if self & bit]
+        return [bit.name for bit in GuiderStatus if self & bit]
 
     def __repr__(self):
         return str(" | ".join(self.get_names()))
