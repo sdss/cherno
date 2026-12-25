@@ -1,6 +1,6 @@
 [project]
 name = "sdss-cherno"
-version = "1.3.0b1"
+version = "1.4.0a1"
 description = "SDSS guider actor"
 authors = [
     { name = "José Sánchez-Gallego", email = "gallegoj@uw.edu" }
