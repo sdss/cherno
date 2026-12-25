@@ -78,6 +78,39 @@ def test_axes_pid(actor):
     assert AxesPID().ra.Kp == config["guide_loop"]["ra"]["pid"]["k"]
 
 
+@pytest.mark.parametrize("observatory", ["APO", "LCO"], indirect=True)
+@pytest.mark.parametrize("axis", ["ra", "dec"])
+def test_pid_step_response(observatory: str, axis: str):
+    """The default gains do not move the telescope far past the target (see #50)."""
+
+    pid = getattr(AxesPID(), axis)
+
+    offset = 1.0
+    offsets = []
+    for _ in range(30):
+        # The PID returns the correction. The integral depends on the cycle time.
+        offset += pid(offset, dt=40)
+        offsets.append(offset)
+
+    assert min(offsets) > -0.15
+    assert max(numpy.abs(offsets[1:])) < 0.15
+    assert abs(offsets[-1]) < 0.02
+
+
+@pytest.mark.parametrize("observatory", ["APO", "LCO"], indirect=True)
+@pytest.mark.parametrize("axis", ["ra", "dec"])
+def test_pid_drift(observatory: str, axis: str):
+    """The integral term removes the offset caused by a constant drift."""
+
+    pid = getattr(AxesPID(), axis)
+
+    offset = 0.0
+    for _ in range(60):
+        offset += 0.05 + pid(offset, dt=40)
+
+    assert offset == pytest.approx(0, abs=0.005)
+
+
 async def test_keywords(command, process):
     """Tests the keywords output by the guider while processing an exposure."""
 

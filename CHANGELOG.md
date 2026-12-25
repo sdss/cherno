@@ -2,6 +2,10 @@
 
 ## Next release
 
+### ✨ Improved
+
+* [#50](https://github.com/sdss/cherno/issues/50): Reduce the integral term of the RA and Dec corrections (`guide_loop.ra.pid.ti` and `guide_loop.dec.pid.ti`) from 0.01 to 0.002 at both sites. The previous value corrected too much.
+
 ### 🔧 Fixed
 
 * [#49](https://github.com/sdss/cherno/pull/49): Do not fail with the `sextractor` method if an image does not have detections, and do not loop forever with the `nreject` rejection method if there are only one or two.
