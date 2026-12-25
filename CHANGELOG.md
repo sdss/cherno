@@ -2,6 +2,10 @@
 
 ## Next release
 
+### ✨ Improved
+
+* [#55](https://github.com/sdss/cherno/pull/55): Set the minimum rotation correction at APO (`guide_loop.rot.min_correction`) to 1 arcsec. Remove the value from the local configuration file, if it is there, to use the new one.
+
 ### 🔧 Fixed
 
 * [#49](https://github.com/sdss/cherno/pull/49): Do not fail with the `sextractor` method if an image does not have detections, and do not loop forever with the `nreject` rejection method if there are only one or two.

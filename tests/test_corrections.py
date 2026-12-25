@@ -162,7 +162,7 @@ async def test_apo_axes_disabled(command, pids, actor):
     assert applied == [0.0, -3.6, 0.0, 0.0]
 
 
-@pytest.mark.parametrize("radec,rot", [((0.04, -0.04), 2.9), ((-999.0, -999.0), -999)])
+@pytest.mark.parametrize("radec,rot", [((0.04, -0.04), 0.9), ((-999.0, -999.0), -999)])
 async def test_apo_no_correction(command, pids, radec, rot):
     """Small or undefined offsets are not corrected."""
 
@@ -170,6 +170,15 @@ async def test_apo_no_correction(command, pids, radec, rot):
 
     assert get_commands(command) == []
     assert applied == [0.0, 0.0, 0.0, 0.0]
+
+
+async def test_apo_small_rot(command, pids):
+    """Rotations just above the minimum correction are applied (see #51)."""
+
+    applied = await apply_axes_correction(command, pids, delta_rot=1.1, full=True)
+
+    assert len(get_commands(command)) == 1
+    assert applied == [0.0, 0.0, -1.1, 0.0]
 
 
 @pytest.mark.parametrize(
