@@ -95,33 +95,19 @@ def test_centroids(observatory: str, create_image, method: str):
     assert regions[column].to_numpy() == pytest.approx(flux, rel=0.05)
 
 
-@pytest.mark.parametrize(
-    "method,tolerance",
-    [
-        ("sextractor", 0.05),
-        ("marginal", 1.0),
-        pytest.param(
-            "marginal",
-            0.05,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="#31: coordio<=1.19.0 swaps the axes in extract_marginal: x1 "
-                "has the fractional part of the y coordinate and vice versa.",
-            ),
-        ),
-    ],
-)
-def test_centroids_x1_y1(create_image, method: str, tolerance: float):
+@pytest.mark.parametrize("observatory", ["APO", "LCO"], indirect=True)
+@METHODS
+def test_centroids_x1_y1(observatory: str, create_image, method: str):
     """Tests the centroids used for astrometry.net and to cross-match with Gaia."""
 
-    regions = Extraction("APO", method=method).process(create_image()).regions
+    regions = Extraction(observatory, method=method).process(create_image()).regions
 
     order = numpy.argsort(-PEAK)
     x1 = regions["x1"].to_numpy()
     y1 = regions["y1"].to_numpy()
 
-    assert x1 == pytest.approx(X[order], abs=tolerance)
-    assert y1 == pytest.approx(Y[order], abs=tolerance)
+    assert x1 == pytest.approx(X[order], abs=0.02)
+    assert y1 == pytest.approx(Y[order], abs=0.02)
 
 
 @pytest.mark.parametrize("observatory", ["APO", "LCO"], indirect=True)
