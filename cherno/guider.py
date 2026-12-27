@@ -689,6 +689,24 @@ class Guider:
             outpath.parent.mkdir(exist_ok=True)
             self.fitter.plot_fit(outpath)
 
+    def _is_target_rms_reached(self, rms: float) -> bool:
+        """Checks if the RMS is good enough to stop the acquisition.
+
+        The acquisition stops based on the RMS history, which does not include all the
+        measurements. If this one was not added the acquisition continues, so the
+        correction must be applied.
+
+        """
+
+        if self.target_rms is None or not 0 < rms <= self.target_rms:
+            return False
+
+        if self.command.actor:
+            rms_history = self.command.actor.state.rms_history
+            return len(rms_history) > 0 and rms_history[-1] == rms
+
+        return True
+
     async def process(
         self,
         command: ChernoCommandType | None,
@@ -872,11 +890,9 @@ class Guider:
             )
 
             if (
-                self.target_rms is not None
+                stop_at_target_rms
                 and ast_solution.valid_solution
-                and ast_solution.rms > 0
-                and ast_solution.rms <= self.target_rms
-                and stop_at_target_rms
+                and self._is_target_rms_reached(ast_solution.rms)
             ):
                 self.command.warning("RMS has been reached. Not applying correction.")
                 correct = False

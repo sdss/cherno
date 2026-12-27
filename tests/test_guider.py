@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import os
 import pathlib
+from collections import deque
 from types import SimpleNamespace
 
 from typing import Any
@@ -545,6 +546,23 @@ async def test_target_rms(command, guider, process):
     command.send_command.assert_not_called()
 
     await process(exposure_no=5, stop_at_target_rms=False)
+    command.send_command.assert_called()
+
+
+async def test_target_rms_not_in_history(command, actor, guider, process):
+    """If the acquisition is not going to stop the correction is applied."""
+
+    # The RMS is ~0.64 but the acquisition only stops if it is in the history.
+    guider.target_rms = 1.0
+    actor.state.rms_history = deque(maxlen=0)
+
+    await process(stop_at_target_rms=True)
+    command.send_command.assert_called()
+
+
+async def test_target_rms_not_reached(command, guider, process):
+    guider.target_rms = 0.1
+    await process(stop_at_target_rms=True)
     command.send_command.assert_called()
 
 

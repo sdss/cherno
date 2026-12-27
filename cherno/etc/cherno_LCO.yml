@@ -106,6 +106,7 @@ guider:
   astrometry_dir: ./astrometry
   focus_r2_threshold: 0.2
   fit_focus: false
+  correct_at_target_rms: true
   plot_focus: false
   auto_radec_min: 2
   use_astrometry_net: true
