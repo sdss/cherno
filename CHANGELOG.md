@@ -1,5 +1,12 @@
 # Changelog
 
+## Next release
+
+### ✨ Improved
+
+* At APO, `acquire --target-rms` does not apply the last correction, including the focus, once the target RMS has been reached. This saves about 10 seconds. Use `acquire --correct-at-target-rms` or set `guider.correct_at_target_rms` to restore the previous behaviour, which is still the default at LCO.
+
+
 ## 1.3.0b1 - December 24, 2026
 
 ### ✨ Improved

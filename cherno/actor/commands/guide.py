@@ -156,6 +156,7 @@ class GuideParams(SimpleNamespace):
     cross_match_blur: float | None = None
     fit_all_detections: bool = True
     plot: bool | None = None
+    stop_at_target_rms: bool = False
     mode_kwargs: dict[str, bool] = {}
     names: list[str] | None = None
 
@@ -237,6 +238,7 @@ def get_callback(
             fit_all_detections=params.fit_all_detections,
             plot=params.plot,
             fit_focus=config["guider"].get("fit_focus", True),
+            stop_at_target_rms=params.stop_at_target_rms,
             **params.mode_kwargs,
         )
 
