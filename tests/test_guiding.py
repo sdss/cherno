@@ -218,6 +218,13 @@ async def test_closed_loop(command, simulate, get_guider):
     telescope = Telescope(field)
     guider = get_guider(field)
 
+    # The integral term depends on the time between exposures. Use one second instead of
+    # the actual time, which depends on how fast the computer is.
+    exposure_no = 0
+    for pid in (guider.pids.ra, guider.pids.dec, guider.pids.rot):
+        pid.time_fn = lambda: float(exposure_no)
+        pid.reset()
+
     methods = []
     rms = []
     for exposure_no in range(1, 9):
