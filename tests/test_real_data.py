@@ -300,14 +300,22 @@ def test_extraction(observatory: str, name: str, tmp_path: pathlib.Path, mocker)
     expected = expected.filter(inside)
     assert len(expected) > 5
 
-    # Do not compare x1 and y1. Since the axes are swapped (see #31), they can change by
-    # one pixel when x or y are close to an integer.
+    # The expected values were measured with coordio<=1.19.0, which swapped the fits of
+    # the two axes (see #31). Swap them back.
+    x0, y0 = polars.col("x").floor(), polars.col("y").floor()
+    expected = expected.with_columns(
+        x1=x0 + (polars.col("y1") - y0),
+        y1=y0 + (polars.col("x1") - x0),
+    )
+
     regions = data.regions
     for star in expected.iter_rows(named=True):
         distance = numpy.hypot(regions["x"] - star["x"], regions["y"] - star["y"])
         assert distance.min() < 0.1
 
         found = regions.row(int(numpy.argmin(distance)), named=True)
+        assert found["x1"] == pytest.approx(star["x1"], abs=0.1)
+        assert found["y1"] == pytest.approx(star["y1"], abs=0.1)
         assert found["fwhm"] == pytest.approx(star["fwhm"], abs=0.1)
         assert found["flux"] == pytest.approx(star["flux"], rel=0.03)
         assert found["valid"] == star["valid"]

@@ -85,7 +85,7 @@ def _radec2wokxy_copy(*args, **kwargs):
     return radec2wokxy(*args, **kwargs)
 
 
-# coordio<=1.19.0 modifies in place the arrays that SolvePointing passes to
+# coordio modifies in place the arrays that SolvePointing passes to
 # radec2wokxy. With pandas>=3 those arrays are read-only and the solution fails.
 # This can be removed once it is fixed in coordio.
 if PANDAS_VERSION >= 3:
