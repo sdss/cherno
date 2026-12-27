@@ -89,6 +89,8 @@ python-version = "3.10"
 [tool.pytest.ini_options]
 addopts = "--cov cherno --cov-report xml --cov-report html --cov-report term"
 asyncio_mode = "auto"
+# Print the stack of all the threads if a test gets stuck.
+faulthandler_timeout = 120
 
 [tool.coverage.run]
 branch = true

@@ -54,6 +54,7 @@ jobs:
           uv sync --frozen
 
       - name: Test with pytest
+        timeout-minutes: 10
         run: |
           uv run --frozen pytest tests/ -n auto
 
