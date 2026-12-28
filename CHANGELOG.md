@@ -4,6 +4,7 @@
 
 ### ✨ Improved
 
+* [#54](https://github.com/sdss/cherno/pull/54): Reduce the integral term of the RA and Dec corrections (`guide_loop.ra.pid.ti` and `guide_loop.dec.pid.ti`) from 0.01 to 0.002 at both sites. The previous value corrected too much.
 * At APO, `acquire --target-rms` does not apply the last correction, including the focus, once the target RMS has been reached. This saves about 10 seconds. Use `acquire --correct-at-target-rms` or set `guider.correct_at_target_rms` to restore the previous behaviour, which is still the default at LCO.
 
 
