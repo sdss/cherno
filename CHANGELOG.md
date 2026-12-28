@@ -8,6 +8,20 @@
 * [#55](https://github.com/sdss/cherno/pull/55): Set the minimum rotation correction at APO (`guide_loop.rot.min_correction`) to 1 arcsec. Remove the value from the local configuration file, if it is there, to use the new one.
 * At APO, `acquire --target-rms` does not apply the last correction, including the focus, once the target RMS has been reached. This saves about 10 seconds. Use `acquire --correct-at-target-rms` or set `guider.correct_at_target_rms` to restore the previous behaviour, which is still the default at LCO.
 
+### 🔧 Fixed
+
+* [#49](https://github.com/sdss/cherno/pull/49): Do not fail with the `sextractor` method if an image does not have detections, and do not loop forever with the `nreject` rejection method if there are only one or two.
+* [#56](https://github.com/sdss/cherno/pull/56): Require `sdss-coordio` 1.19.1, which fixes the `x1` and `y1` centroids. The axes were swapped, with errors of up to one pixel in the positions used by astrometry.net and to cross-match with Gaia. The final fit uses `x` and `y`, which were correct. The marginal fits also converge better, which can slightly increase the measured FWHM (about 1% at LCO).
+
+### 💥 Breaking changes
+
+* [#48](https://github.com/sdss/cherno/pull/48): Require Python 3.12, NumPy 2, and `sdss-coordio` 1.19.1 or newer. The version pins for CentOS 7 have been removed. The `1.3.x` versions are the last ones that support it.
+* [#49](https://github.com/sdss/cherno/pull/49): Use polars instead of pandas. `ExtractionData.regions` is now a polars data frame. The tables in the `proc-` images and the CSV files do not change.
+
+### ⚙️ Engineering
+
+* Run the tests on the `1.4.x` branch.
+
 
 ## 1.3.0b1 - December 24, 2026
 
