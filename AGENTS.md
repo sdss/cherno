@@ -72,10 +72,10 @@ Keep changes small, correct, and consistent with the existing architecture. Pref
 ### Maintaining the CHANGELOG.md file
 
 - The second level header is the release version, in the format `## <version> - <release-date>` (for example `## 1.2.2 - April 28, 2026`). Possible subsections, in this order, are:
+  - `### 💥 Breaking changes` for breaking changes.
   - `### 🚀 New` for new features.
   - `### ✨ Improved` for improvements on existing features.
   - `### 🔧 Fixed` for bug fixes.
-  - `### 💥 Breaking changes` for breaking changes.
   - `### ⚙️ Engineering` for behind-the-scenes changes that do not affect the user (packaging, linting, build system, etc.)
 - Changes to the currently untagged version go under `## Next release`.
 - Use `*` for the list items, as in the rest of the file.
