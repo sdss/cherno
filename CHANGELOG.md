@@ -4,6 +4,8 @@
 
 ### ✨ Improved
 
+* [#54](https://github.com/sdss/cherno/pull/54), [#58](https://github.com/sdss/cherno/pull/58): Reduce the integral term of the RA and Dec corrections (`guide_loop.ra.pid.ti` and `guide_loop.dec.pid.ti`) from 0.01 to 0.002 at both sites. The previous value corrected too much.
+* [#55](https://github.com/sdss/cherno/pull/55), [#58](https://github.com/sdss/cherno/pull/58): Set the minimum rotation correction at APO (`guide_loop.rot.min_correction`) to 1 arcsec. Remove the value from the local configuration file, if it is there, to use the new one.
 * At APO, `acquire --target-rms` does not apply the last correction, including the focus, once the target RMS has been reached. This saves about 10 seconds. Use `acquire --correct-at-target-rms` or set `guider.correct_at_target_rms` to restore the previous behaviour, which is still the default at LCO.
 
 ### ⚙️ Engineering
