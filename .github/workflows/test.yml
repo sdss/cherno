@@ -2,7 +2,7 @@ name: Test
 
 on:
   push:
-    branches: [ main, 1.4.x ]
+    branches: [ main ]
     paths-ignore: &paths-ignore
       - '**.md'
       - 'docs/**'
@@ -13,7 +13,7 @@ on:
       - 'CODEOWNERS'
       - 'readthedocs.yml'
   pull_request:
-    branches: [ main, 1.4.x ]
+    branches: [ main ]
     paths-ignore: *paths-ignore
 
 jobs:
@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.12', '3.13', '3.14', '3.15']
+        python-version: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
 
     env:
       WOKCALIB_DIR: ${{ github.workspace }}/calibrations/apo/wok_calibs/sloanFlatCMM:${{ github.workspace }}/calibrations/lco/wok_calibs/duPontFlatCMM
@@ -54,6 +54,7 @@ jobs:
           uv sync --frozen
 
       - name: Test with pytest
+        timeout-minutes: 10
         run: |
           uv run --frozen pytest tests/ -n auto
 

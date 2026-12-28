@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 
 import numpy
-import polars
+import pandas
 from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy.time import Time, TimeDelta
@@ -36,7 +36,6 @@ from coordio.guide import gfa_to_wok
 from coordio.utils import radec2wokxy, wokxy2radec
 
 from cherno import config
-from cherno.dataframes import to_pandas
 from cherno.extraction import ExtractionData
 
 
@@ -134,7 +133,7 @@ class SimulatedField:
     seed: int = 1
     solved_cameras: tuple[int, ...] = CAMERAS
 
-    stars: dict[int, polars.DataFrame] = field(init=False)
+    stars: dict[int, pandas.DataFrame] = field(init=False)
 
     def __post_init__(self):
         self.ra = 120.0
@@ -190,7 +189,7 @@ class SimulatedField:
                 focalScale=self.focal_scale,
             )
 
-            self.stars[camera] = polars.DataFrame(
+            self.stars[camera] = pandas.DataFrame(
                 {"x": x, "y": y, "peak": peak, "ra": ra, "dec": dec}
             )
 
@@ -207,8 +206,8 @@ class SimulatedField:
 
         for camera, stars in self.stars.items():
             x_wok, y_wok, *_ = radec2wokxy(
-                stars["ra"].to_numpy(writable=True),
-                stars["dec"].to_numpy(writable=True),
+                stars.ra.to_numpy(copy=True),
+                stars.dec.to_numpy(copy=True),
                 None,
                 "GFA",
                 *self.get_pointing(),
@@ -224,8 +223,7 @@ class SimulatedField:
             )
             matrix = numpy.array([x_unit - origin, y_unit - origin]).T
             wok = numpy.array([x_wok, y_wok]) - origin[:, numpy.newaxis]
-            x, y = numpy.linalg.solve(matrix, wok)
-            self.stars[camera] = stars.with_columns(x=x, y=y)
+            stars["x"], stars["y"] = numpy.linalg.solve(matrix, wok)
 
     def get_fwhm(self, camera: int):
         """Returns the FWHM for a camera, in arcsec."""
@@ -252,7 +250,7 @@ class SimulatedField:
                 data = rng.normal(BACKGROUND, READ_NOISE, (2048, 2048))
                 stars = self.stars[camera]
                 sigma = self.get_fwhm(camera) / config["pixel_scale"] * FWHM_TO_SIGMA
-                add_stars(data, stars["x"], stars["y"], stars["peak"], sigma)
+                add_stars(data, stars.x, stars.y, stars.peak, sigma)
             else:
                 data = numpy.zeros((8, 8))
 
@@ -275,19 +273,14 @@ class SimulatedField:
         fwhm = self.get_fwhm(camera)
         sigma = fwhm / config["pixel_scale"] * FWHM_TO_SIGMA
 
-        flux = 2 * numpy.pi * sigma**2 * polars.col("peak")
-        regions = stars.select(
-            "x",
-            "y",
-            "peak",
-            x1="x",
-            y1="y",
-            flux=flux,
-            aperflux=flux,
-            fwhm=polars.lit(fwhm, polars.Float64),
-            valid=polars.lit(1, polars.Int64),
-            fwhm_valid=polars.lit(1, polars.Int64),
-        )
+        regions = stars.loc[:, ["x", "y", "peak"]].copy()
+        regions["x1"] = regions.x
+        regions["y1"] = regions.y
+        regions["flux"] = 2 * numpy.pi * sigma**2 * regions.peak
+        regions["aperflux"] = regions.flux
+        regions["fwhm"] = fwhm
+        regions["valid"] = 1
+        regions["fwhm_valid"] = 1
 
         return ExtractionData(
             image,
@@ -316,23 +309,24 @@ class SimulatedField:
         assert match, f"Not a radial query: {query}"
         ra, dec, radius = map(float, match.groups())
 
-        gaia = polars.concat(self.stars.values())
-        mag = 25 - 2.5 * numpy.log10(gaia["peak"].to_numpy())
-        gaia = gaia.select(
-            polars.int_range(polars.len()).alias("source_id"),
-            "ra",
-            "dec",
-            pmra=polars.lit(0.0),
-            pmdec=polars.lit(0.0),
-            parallax=polars.lit(0.01),
-            phot_g_mean_mag=mag,
-            bp_rp=polars.lit(1.0),
+        gaia = pandas.concat(self.stars.values(), ignore_index=True)
+        gaia = pandas.DataFrame(
+            {
+                "source_id": numpy.arange(len(gaia)),
+                "ra": gaia.ra,
+                "dec": gaia.dec,
+                "pmra": 0.0,
+                "pmdec": 0.0,
+                "parallax": 0.01,
+                "phot_g_mean_mag": 25 - 2.5 * numpy.log10(gaia.peak),
+                "bp_rp": 1.0,
+            }
         )
 
         centre = SkyCoord(ra, dec, unit="deg")
-        coords = SkyCoord(gaia["ra"].to_numpy(), gaia["dec"].to_numpy(), unit="deg")
+        coords = SkyCoord(gaia.ra.to_numpy(), gaia.dec.to_numpy(), unit="deg")
 
-        return to_pandas(gaia.filter(coords.separation(centre).deg < radius))
+        return gaia.loc[coords.separation(centre).deg < radius].reset_index(drop=True)
 
     def get_wcs(self, camera: int):
         """Returns the WCS of a camera."""
@@ -340,8 +334,8 @@ class SimulatedField:
         stars = self.stars[camera]
 
         return fit_wcs_from_points(
-            (stars["x"].to_numpy(), stars["y"].to_numpy()),
-            SkyCoord(stars["ra"].to_numpy(), stars["dec"].to_numpy(), unit="deg"),
+            (stars.x.to_numpy(), stars.y.to_numpy()),
+            SkyCoord(stars.ra.to_numpy(), stars.dec.to_numpy(), unit="deg"),
         )
 
 

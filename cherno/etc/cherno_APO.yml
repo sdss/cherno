@@ -73,17 +73,18 @@ pixel_scale: 0.216
 
 focus_sensitivity: 5.94
 
+# The integral term (ti) is multiplied by the time between exposures, in seconds.
 guide_loop:
   ra:
     pid:
       k: 0.7
-      ti: 0.01
+      ti: 0.002
     min_correction: 0.05
     max_correction: 600
   dec:
     pid:
       k: 0.7
-      ti: 0.01
+      ti: 0.002
     min_correction: 0.05
     max_correction: 600
   rot:
@@ -108,6 +109,7 @@ guider:
   astrometry_dir: ./astrometry
   focus_r2_threshold: 0.2
   fit_focus: true
+  correct_at_target_rms: false
   plot_focus: false
   auto_radec_min: -1
   use_astrometry_net: true

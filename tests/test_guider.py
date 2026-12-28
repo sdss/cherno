@@ -13,13 +13,13 @@ from __future__ import annotations
 import asyncio
 import os
 import pathlib
+from collections import deque
 from types import SimpleNamespace
 
 from typing import Any
 
 import numpy
 import pandas
-import polars
 import pytest
 from astropy.io import fits
 from astropy.wcs import WCS
@@ -76,6 +76,39 @@ def test_axes_pid(actor):
     assert (pids.ra.Kp, pids.ra.Ki, pids.ra.Kd) == (0.5, 0.1, 0.2)
     assert pids.ra.setpoint == 0
     assert AxesPID().ra.Kp == config["guide_loop"]["ra"]["pid"]["k"]
+
+
+@pytest.mark.parametrize("observatory", ["APO", "LCO"], indirect=True)
+@pytest.mark.parametrize("axis", ["ra", "dec"])
+def test_pid_step_response(observatory: str, axis: str):
+    """The default gains do not move the telescope far past the target (see #50)."""
+
+    pid = getattr(AxesPID(), axis)
+
+    offset = 1.0
+    offsets = []
+    for _ in range(30):
+        # The PID returns the correction. The integral depends on the cycle time.
+        offset += pid(offset, dt=40)
+        offsets.append(offset)
+
+    assert min(offsets) > -0.15
+    assert max(numpy.abs(offsets[1:])) < 0.15
+    assert abs(offsets[-1]) < 0.02
+
+
+@pytest.mark.parametrize("observatory", ["APO", "LCO"], indirect=True)
+@pytest.mark.parametrize("axis", ["ra", "dec"])
+def test_pid_drift(observatory: str, axis: str):
+    """The integral term removes the offset caused by a constant drift."""
+
+    pid = getattr(AxesPID(), axis)
+
+    offset = 0.0
+    for _ in range(60):
+        offset += 0.05 + pid(offset, dt=40)
+
+    assert offset == pytest.approx(0, abs=0.005)
 
 
 async def test_keywords(command, process):
@@ -159,12 +192,12 @@ async def test_astrometry_net_options(actor, field, guider, process):
 
     # The coordinates passed are the approximate centre of the camera.
     for camera, call in zip(CAMERAS, calls):
-        ra, dec = field.stars[camera].select("ra", "dec").mean().row(0)
+        ra, dec = field.stars[camera][["ra", "dec"]].mean()
         assert (call["ra"], call["dec"]) == pytest.approx((ra, dec), abs=0.1)
         assert call["files"][0].name == f"gimg-gfa{camera}n-0001.xyls"
 
     xyls = fits.getdata(calls[0]["files"][0])
-    assert xyls["X"] == pytest.approx(field.stars[1]["x"].to_numpy())
+    assert xyls["X"] == pytest.approx(field.stars[1].x.to_numpy())
 
 
 @pytest.mark.parametrize("use_all", [True, False])
@@ -174,7 +207,7 @@ async def test_astrometry_net_regions(field, guider, use_all: bool):
     config["guider"]["astrometry_net_use_all_regions"] = use_all
 
     data = field.extract(str(field.get_path(1)))
-    data.regions[0, "valid"] = 0
+    data.regions.loc[0, "valid"] = 0
     await guider._astrometry_one(data)
 
     xyls = fits.getdata(guider.astrometry.calls[0]["files"][0])
@@ -282,10 +315,10 @@ class TestGaiaCrossMatch:
         assert guide_data.solve_method == "gaia"
 
         stars = field.stars[1]
-        ra, dec = guide_data.wcs.pixel_to_world_values(stars["x"], stars["y"])
+        ra, dec = guide_data.wcs.pixel_to_world_values(stars.x, stars.y)
         # The WCS does not include the distortion of the field.
-        assert ra == pytest.approx(stars["ra"].to_numpy(), abs=0.25 / 3600)
-        assert dec == pytest.approx(stars["dec"].to_numpy(), abs=0.25 / 3600)
+        assert ra == pytest.approx(stars.ra.to_numpy(), abs=0.25 / 3600)
+        assert dec == pytest.approx(stars.dec.to_numpy(), abs=0.25 / 3600)
 
     async def test_sources_are_cached(self, guider, guide_data):
         read_sql: Any = pandas.read_sql  # A mock
@@ -316,10 +349,7 @@ class TestGaiaCrossMatch:
         assert connection == "postgresql://db"
 
     async def test_too_few_sources(self, command, guider, guide_data):
-        regions = guide_data.extraction_data.regions
-        guide_data.extraction_data.regions = regions.with_columns(
-            valid=(polars.int_range(polars.len()) < 3).cast(polars.Int64)
-        )
+        guide_data.extraction_data.regions.loc[3:, "valid"] = 0
         await guider._gaia_cross_match_one(guide_data)
 
         assert not guide_data.solved
@@ -426,7 +456,7 @@ class TestCheckConvergence:
 
     async def test_few_sources(self, guider, next_data):
         for data in next_data:
-            data.regions = data.regions[0:0]
+            data.regions = data.regions.iloc[0:0]
         assert guider.check_convergence(next_data, None) is False
 
 
@@ -545,6 +575,23 @@ async def test_target_rms(command, guider, process):
     command.send_command.assert_not_called()
 
     await process(exposure_no=5, stop_at_target_rms=False)
+    command.send_command.assert_called()
+
+
+async def test_target_rms_not_in_history(command, actor, guider, process):
+    """If the acquisition is not going to stop the correction is applied."""
+
+    # The RMS is ~0.64 but the acquisition only stops if it is in the history.
+    guider.target_rms = 1.0
+    actor.state.rms_history = deque(maxlen=0)
+
+    await process(stop_at_target_rms=True)
+    command.send_command.assert_called()
+
+
+async def test_target_rms_not_reached(command, guider, process):
+    guider.target_rms = 0.1
+    await process(stop_at_target_rms=True)
     command.send_command.assert_called()
 
 
@@ -847,9 +894,9 @@ async def test_proc_image(actor, field, process, mocker):
     assert header["BIASFILE"].endswith("bias.fits")
 
     stars = field.stars[1]
-    ra, dec = wcs.pixel_to_world_values(stars["x"], stars["y"])
-    assert ra == pytest.approx(stars["ra"].to_numpy(), abs=0.2 / 3600)
-    assert dec == pytest.approx(stars["dec"].to_numpy(), abs=0.2 / 3600)
+    ra, dec = wcs.pixel_to_world_values(stars.x, stars.y)
+    assert ra == pytest.approx(stars.ra.to_numpy(), abs=0.2 / 3600)
+    assert dec == pytest.approx(stars.dec.to_numpy(), abs=0.2 / 3600)
 
     with pytest.raises(OSError):
         write_proc_image(guide_data, overwrite=False)

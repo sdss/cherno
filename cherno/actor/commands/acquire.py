@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 import click
 
+from cherno import config
 from cherno.actor.commands.guide import GuideParams, _guide, get_guide_common_params
 
 from .. import cherno_parser
@@ -48,6 +49,11 @@ acquire_params = get_guide_common_params(continuous=False, full=True)
     help="RMS at which to stop the acquisition process.",
 )
 @click.option(
+    "--correct-at-target-rms/--no-correct-at-target-rms",
+    default=config["guider"].get("correct_at_target_rms", True),
+    help="Whether to apply the last correction when the target RMS is reached.",
+)
+@click.option(
     "--max-iterations",
     "-x",
     type=int,
@@ -56,6 +62,7 @@ acquire_params = get_guide_common_params(continuous=False, full=True)
 async def acquire(
     command: ChernoCommandType,
     target_rms: float | None = None,
+    correct_at_target_rms: bool = True,
     max_iterations: int | None = None,
     **kwargs,
 ):
@@ -65,6 +72,7 @@ async def acquire(
 
     if target_rms is not None:
         params.continuous = True
+        params.stop_at_target_rms = not correct_at_target_rms
         stop_condition = partial(stop_acquisition, params.command, target_rms)
     else:
         stop_condition = None
