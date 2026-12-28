@@ -5,19 +5,7 @@
 ### ✨ Improved
 
 * [#54](https://github.com/sdss/cherno/pull/54): Reduce the integral term of the RA and Dec corrections (`guide_loop.ra.pid.ti` and `guide_loop.dec.pid.ti`) from 0.01 to 0.002 at both sites. The previous value corrected too much.
-
-### 🔧 Fixed
-
-* [#49](https://github.com/sdss/cherno/pull/49): Do not fail with the `sextractor` method if an image does not have detections, and do not loop forever with the `nreject` rejection method if there are only one or two.
-
-### 💥 Breaking changes
-
-* [#48](https://github.com/sdss/cherno/pull/48): Require Python 3.12, NumPy 2, and `sdss-coordio` 1.19.0 or newer. The version pins for CentOS 7 have been removed. The `1.3.x` versions are the last ones that support it.
-* [#49](https://github.com/sdss/cherno/pull/49): Use polars instead of pandas. `ExtractionData.regions` is now a polars data frame. The tables in the `proc-` images and the CSV files do not change.
-
-### ⚙️ Engineering
-
-* Run the tests on the `1.4.x` branch.
+* At APO, `acquire --target-rms` does not apply the last correction, including the focus, once the target RMS has been reached. This saves about 10 seconds. Use `acquire --correct-at-target-rms` or set `guider.correct_at_target_rms` to restore the previous behaviour, which is still the default at LCO.
 
 
 ## 1.3.0b1 - December 24, 2026

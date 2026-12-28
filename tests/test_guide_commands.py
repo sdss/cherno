@@ -21,6 +21,7 @@ import pytest
 import cherno.actor.commands.guide
 import cherno.actor.commands.reprocess
 from cherno import config
+from cherno.actor.commands.acquire import acquire
 from cherno.actor.exposer import Exposer
 from cherno.guider import AstrometricSolution
 from cherno.maskbits import GuiderStatus
@@ -279,6 +280,41 @@ async def test_acquire_target_rms(actor, guider, expose, solution):
     assert command.status.did_succeed
     assert guider.process.await_count == 3
     assert guider.init.call_args.kwargs["target_rms"] == 0.5
+
+
+@pytest.mark.parametrize(
+    "options,default,expected",
+    [
+        ("-r 0.5", True, False),
+        ("-r 0.5", False, True),
+        ("-r 0.5 --no-correct-at-target-rms", True, True),
+        ("-r 0.5 --correct-at-target-rms", False, False),
+        ("", False, False),
+    ],
+)
+async def test_acquire_correct_at_target_rms(
+    actor,
+    guider,
+    expose,
+    monkeypatch,
+    options: str,
+    default: bool,
+    expected: bool,
+):
+    """The default is in the configuration. Only applies if there is a target RMS."""
+
+    option = next(p for p in acquire.params if p.name == "correct_at_target_rms")
+    monkeypatch.setattr(option, "default", default)
+
+    command = await actor.invoke_mock_command(f"acquire {options}")
+
+    assert command.status.did_succeed
+    assert guider.process.call_args.kwargs["stop_at_target_rms"] is expected
+
+
+async def test_guide_does_not_stop_at_target_rms(actor, guider, expose):
+    await actor.invoke_mock_command("guide --no-continuous")
+    assert guider.process.call_args.kwargs["stop_at_target_rms"] is False
 
 
 async def test_acquire_max_iterations(actor, guider, expose):
