@@ -14,6 +14,7 @@ import asyncio
 import os
 import pathlib
 from collections import deque
+from functools import partial
 from types import SimpleNamespace
 
 from typing import Any
@@ -184,7 +185,12 @@ async def test_large_fwhm_not_in_scale_history(actor, field, process):
     assert len(actor.state.scale_history) == 0
 
 
-async def test_astrometry_net_options(actor, field, guider, process):
+async def test_astrometry_net_options(actor, field, guider, process, monkeypatch):
+    # The guider uses the current time. Use the time of the simulated images because the
+    # refraction changes the coordinates by up to 0.2 degrees during the day.
+    gfa_to_radec = partial(cherno.guider.gfa_to_radec, obstime=field.obstime.jd)
+    monkeypatch.setattr(cherno.guider, "gfa_to_radec", gfa_to_radec)
+
     actor.state.astrometry_net_odds = 8
     await process(correct=False)
 
@@ -192,9 +198,10 @@ async def test_astrometry_net_options(actor, field, guider, process):
     assert len(calls) == len(CAMERAS)
     assert calls[0]["odds_to_solve"] == 10**8
 
-    # The coordinates passed are the approximate centre of the camera.
+    # The coordinates passed are the approximate centre of the camera. They are observed
+    # coordinates while the WCS is in ICRS, so they differ by about 0.07 degrees.
     for camera, call in zip(CAMERAS, calls):
-        ra, dec = field.stars[camera].select("ra", "dec").mean().row(0)
+        ra, dec = map(float, field.get_wcs(camera).pixel_to_world_values(1024, 1024))
         assert (call["ra"], call["dec"]) == pytest.approx((ra, dec), abs=0.1)
         assert call["files"][0].name == f"gimg-gfa{camera}n-0001.xyls"
 
