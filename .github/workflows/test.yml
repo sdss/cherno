@@ -54,6 +54,12 @@ jobs:
         run: |
           uv sync --frozen
 
+      # coordio downloads the table the first time that it is needed. If the pytest workers
+      # do it at the same time, one can read the file while another is writing it.
+      - name: Download IERS table
+        run: |
+          uv run --frozen python -c "from coordio import IERS; IERS()"
+
       - name: Test with pytest
         timeout-minutes: 10
         run: |
