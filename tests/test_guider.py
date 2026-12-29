@@ -803,24 +803,23 @@ class TestCorrect:
             await guider.correct(solution)
 
     @pytest.mark.parametrize("observatory", ["LCO"], indirect=True)
-    async def test_lco(self, actor, command, guider, solution):
-        """Focus corrections are disabled by default at LCO."""
+    @pytest.mark.parametrize("enabled", [True, False])
+    async def test_lco(self, actor, command, guider, solution, enabled: bool):
+        """The corrections are sent in one command. Focus is enabled by default."""
+
+        assert "focus" in actor.state.enabled_axes
+        if not enabled:
+            actor.state.enabled_axes = ["ra", "dec", "rot"]
+        focus = 100.0 if enabled else 0.0
 
         solution.delta_rot = 20.0
         await guider.correct(solution, full=True, wait_for_correction=False)
 
         ((name, command_string),) = [c.args for c in command.send_command.mock_calls]
         assert name == "lcotcc"
-        assert command_string.endswith(",0.0 /waittime=0")
-        assert solution.correction_applied == pytest.approx([-1, 2, -20, 0, 0])
+        assert command_string.endswith(f",{focus} /waittime=0")
+        assert solution.correction_applied == pytest.approx([-1, 2, -20, 0, focus])
         assert actor.state.status == GuiderStatus.EXPOSING
-
-    @pytest.mark.parametrize("observatory", ["LCO"], indirect=True)
-    async def test_lco_focus(self, actor, command, guider, solution):
-        actor.state.enabled_axes.append("focus")
-        await guider.correct(solution, full=True)
-
-        assert solution.correction_applied[4] == 100.0
 
     @pytest.mark.parametrize("observatory", ["LCO"], indirect=True)
     async def test_lco_too_large(self, actor, command, guider, solution):
@@ -893,6 +892,7 @@ async def test_proc_image(actor, field, process, mocker):
     assert header["DELTARA"] == solution.delta_ra
     assert header["CORR_RA"] == solution.correction_applied[0] != 0
     assert header["FWHM"] == guide_data.e_data.fwhm_median
+    assert header["FOCUSFIT"] == "parabola"
     assert header["SPEXPNG"] is True
     assert header["SPIMGNO"] == 99
     assert header["BIASFILE"].endswith("bias.fits")

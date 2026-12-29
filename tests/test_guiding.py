@@ -63,7 +63,7 @@ async def test_images_to_correction(
         use_astrometry_net=False,
         full_correction=True,
         write_proc=False,
-        fit_focus=observatory == "APO",
+        fit_focus=config["guider"]["fit_focus"],
     )
 
     assert astrometry.calls == []
@@ -82,9 +82,9 @@ async def test_images_to_correction(
         assert guide_data.e_data.nvalid == field.n_stars
         assert guide_data.e_data.fwhm_median == pytest.approx(fwhm, rel=0.1)
 
-    if observatory == "APO":
-        assert solution.focus_r2 > 0.9
-        assert solution.delta_focus == pytest.approx(-50 / 5.94, abs=2)
+    assert solution.focus_r2 > 0.9
+    delta_focus = -50 / config["focus_sensitivity"]
+    assert solution.delta_focus == pytest.approx(delta_focus, abs=2)
 
 
 @BOTH
@@ -176,6 +176,34 @@ async def test_user_offset(command, simulate, get_guider, actor):
 
     assert solution.delta_ra == pytest.approx(1.0, abs=0.05)
     assert solution.delta_dec == pytest.approx(-2.0, abs=0.05)
+
+
+@BOTH
+@pytest.mark.parametrize("best_focus", [-600.0, 200.0, 600.0])
+async def test_fixed_curvature_focus(command, simulate, get_guider, actor, best_focus):
+    """Measures the focus with a known curvature and moves M2 in the right direction."""
+
+    config["guider"]["focus_fit_method"] = "fixed_curvature"
+    actor.state.enabled_axes = ["focus"]
+
+    field = simulate(best_focus=best_focus, focus_blur=config["focus_blur"])
+    images = field.write_images(simulate_data=False)
+
+    solution = await get_guider(field).process(command, images, write_proc=False)
+
+    # Movement of M2 that places the best focus at zero offset.
+    expected = best_focus / config["focus_sensitivity"]
+    gain = config["guide_loop"]["focus"]["pid"]["k"]
+
+    assert solution.focus_r2 == pytest.approx(1, abs=0.01)
+    assert solution.fwhm_fit == pytest.approx(field.fwhm, abs=0.01)
+    assert solution.delta_focus == pytest.approx(-expected, abs=0.2)
+
+    # Corrections smaller than the minimum are not applied.
+    correction = expected * gain
+    if abs(correction) < config["guide_loop"]["focus"]["min_correction"]:
+        correction = 0.0
+    assert solution.correction_applied[4] == pytest.approx(correction, abs=0.2)
 
 
 class Telescope:

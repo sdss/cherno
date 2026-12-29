@@ -2,6 +2,16 @@
 
 ## Next release
 
+### 🚀 New
+
+* Add `guider.focus_fit_method` to the configuration. With `fixed_curvature` the focus is determined by fitting the square of the median FWHM of each camera with a parabola of known curvature, given by the new `focus_blur` option. This is more robust when the telescope is far from focus. The default, `parabola`, is the same fit as before. The method is written to the header of the `proc-` images as `FOCUSFIT`.
+
+### ✨ Improved
+
+* Update the default `cameras.focus_offset` values to the ones currently used at APO and LCO. Previously the offsets were outdated at APO and zero at LCO.
+* Fit the focus and apply focus corrections by default at LCO (`guider.fit_focus` and `enabled_axes`).
+* Remove the `cameras.focus_weight` option and the weights in the focus fit, which were never used.
+
 ### 🔧 Fixed
 
 * Require `sqlalchemy<2.1`. Newer versions use `psycopg` instead of `psycopg2` by default, which is not installed with `cherno`, and the Gaia queries failed with `No module named 'psycopg'`.

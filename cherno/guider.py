@@ -1594,6 +1594,7 @@ def get_proc_headers(
     focus_pid_k = guide_loop["focus"]["pid"]["k"]
     focus_pid_td = guide_loop["focus"]["pid"].get("td", 0.0)
     focus_pid_ti = guide_loop["focus"]["pid"].get("ti", 0.0)
+    focus_fit_method = config["guider"].get("focus_fit_method", "parabola")
 
     if "scale" in guide_loop:
         scale_pid_k = guide_loop["scale"]["pid"]["k"]
@@ -1677,6 +1678,7 @@ def get_proc_headers(
 
     header.append(("FWHM", guide_data.e_data.fwhm_median, "Mesured FWHM [arcsec]"))
     header.append(("FWHMFIT", data.fwhm_fit, "Fitted FWHM [arcsec]"))
+    header.append(("FOCUSFIT", focus_fit_method, "Method used to fit the focus"))
 
     header.append(("RMS", rms, "Guide RMS [arcsec]"))
     header.append(("FITMODE", data.fit_mode, "Fit mode (full or RA/Dec)"))
