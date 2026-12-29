@@ -33,6 +33,7 @@ from cherno.exceptions import ChernoError
 from cherno.guider import (
     AstrometricSolution,
     AxesPID,
+    get_focus_error,
     get_proc_headers,
     write_proc_image,
 )
@@ -669,6 +670,54 @@ class TestCorrect:
         assert solution.correction_applied == pytest.approx([-1, 2, -10, 0, 30])
         assert actor.state.status == GuiderStatus.EXPOSING
 
+    @pytest.mark.parametrize("observatory", ["APO", "LCO"], indirect=True)
+    @pytest.mark.parametrize("zero_point", [None, 0.0, -25.0, 40.0])
+    async def test_focus_zero_point(
+        self, observatory: str, actor, command, guider, solution, zero_point
+    ):
+        """The focus corrections move M2 to the zero point."""
+
+        if zero_point is None:
+            zero_point = {"APO": 0, "LCO": -25}[observatory]
+            assert config["focus_zero_point"] == zero_point
+        else:
+            config["focus_zero_point"] = zero_point
+
+        actor.state.enabled_axes = ["focus"]
+        await guider.correct(solution, full=observatory == "LCO")
+
+        # At LCO full corrections do not use the PID loop.
+        gain = 1 if observatory == "LCO" else 0.3
+        expected = (100 + zero_point) * gain
+
+        assert solution.correction_applied[4] == pytest.approx(expected)
+        assert solution.delta_focus == -100
+
+        command_string = command.send_command.call_args.args[1]
+        if observatory == "LCO":
+            assert float(command_string.split(",")[3].split()[0]) == expected
+        else:
+            value = command_string.removeprefix("set focus=").split()[0]
+            assert float(value) == pytest.approx(expected)
+
+    @pytest.mark.parametrize("observatory", ["APO", "LCO"], indirect=True)
+    async def test_focus_not_measured(self, observatory, command, guider, solution):
+        """The zero point is not applied if the focus was not measured."""
+
+        config["focus_zero_point"] = -25
+        assert get_focus_error(-999.0) == -999.0
+
+        solution.delta_focus = -999.0
+        await guider.correct(solution, full=True)
+
+        assert solution.correction_applied[4] == 0
+
+    def test_focus_zero_point_not_defined(self, guider):
+        """The zero point is optional."""
+
+        config.pop("focus_zero_point")
+        assert get_focus_error(-100.0) == -100
+
     @pytest.fixture()
     def timeouts(self, command):
         """The telescope does not reply to commands that include these strings."""
@@ -810,7 +859,8 @@ class TestCorrect:
         assert "focus" in actor.state.enabled_axes
         if not enabled:
             actor.state.enabled_axes = ["ra", "dec", "rot"]
-        focus = 100.0 if enabled else 0.0
+        # The focus is corrected to the zero point.
+        focus = 100.0 + config["focus_zero_point"] if enabled else 0.0
 
         solution.delta_rot = 20.0
         await guider.correct(solution, full=True, wait_for_correction=False)
@@ -930,6 +980,7 @@ async def test_proc_headers_disabled_axes(actor):
         False,
     ]
     assert values["DELTARA"] == -999.0
+    assert values["FOCUSZP"] == config["focus_zero_point"]
 
 
 async def test_no_command(field, get_guider):

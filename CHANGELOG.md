@@ -4,7 +4,9 @@
 
 ### 🚀 New
 
-* [#61](https://github.com/sdss/cherno/pull/61): Add `guider.focus_fit_method` to the configuration. With `fixed_curvature` the focus is determined by fitting the square of the median FWHM of each camera with a parabola of known curvature, given by the new `focus_blur` option. This is more robust when the telescope is far from focus. The default, `parabola`, is the same fit as before. The method is written to the header of the `proc-` images as `FOCUSFIT`.
+* [#61](https://github.com/sdss/cherno/pull/61): New focus options:
+  * Add `guider.focus_fit_method` to the configuration. With `fixed_curvature` the focus is determined by fitting the square of the median FWHM of each camera with a parabola of known curvature, given by the new `focus_blur` option. This is more robust when the telescope is far from focus. The default, `parabola`, is the same fit as before. The method is written to the header of the `proc-` images as `FOCUSFIT`.
+  * Add `focus_zero_point` to the configuration, the M2 position of the best focus at the fibres relative to the best focus of the GFAs, in microns. Focus corrections now move M2 to that position instead of to the best focus of the GFAs. It is -25 microns at LCO and zero (no change) at APO. The reported `delta_focus` is still relative to the GFAs. The zero point is written to the header of the `proc-` images as `FOCUSZP`.
 
 ### ✨ Improved
 

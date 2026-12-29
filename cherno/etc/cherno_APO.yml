@@ -66,6 +66,10 @@ pixel_scale: 0.216
 
 focus_sensitivity: 5.94
 
+# M2 position of the best focus at the fibres relative to the best focus measured by the
+# GFAs, in microns. The focus corrections move M2 to this position.
+focus_zero_point: 0
+
 # Increase in FWHM with defocus at the focal plane, in arcsec per micron. Only used if
 # guider.focus_fit_method is fixed_curvature. Measured from focus sweeps.
 focus_blur: 0.0026
