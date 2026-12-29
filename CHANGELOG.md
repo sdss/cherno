@@ -1,5 +1,12 @@
 # Changelog
 
+## Next release
+
+### 🔧 Fixed
+
+* Require `sqlalchemy<2.1`. Newer versions use `psycopg` instead of `psycopg2` by default, which is not installed with `cherno`, and the Gaia queries failed with `No module named 'psycopg'`.
+
+
 ## 1.4.0b1 - December 27, 2026
 
 ### 💥 Breaking changes
