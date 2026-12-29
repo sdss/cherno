@@ -88,10 +88,14 @@ addopts = "--cov cherno --cov-report xml --cov-report html --cov-report term"
 asyncio_mode = "auto"
 # Print the stack of all the threads if a test gets stuck.
 faulthandler_timeout = 120
+# pytest resets the warning filters. Ignore the same warnings that cherno ignores.
+filterwarnings = [
+    "ignore:Warning! Coordinate far off telescope optical axis",
+    "ignore:Some non-standard WCS keywords were excluded",
+]
 
 [tool.coverage.run]
 branch = true
-include = ["cherno/*"]
 omit = [
     "*/__init__.py",
 ]

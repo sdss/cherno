@@ -31,6 +31,8 @@ jobs:
 
     env:
       WOKCALIB_DIR: ${{ github.workspace }}/calibrations/apo/wok_calibs/sloanFlatCMM:${{ github.workspace }}/calibrations/lco/wok_calibs/duPontFlatCMM
+      # coordio imports fps_calibrations.py to get the version of the calibrations.
+      PYTHONPATH: ${{ github.workspace }}/calibrations
       OBSERVATORY: 'APO'
       UV_PYTHON: ${{ matrix.python-version }}
 

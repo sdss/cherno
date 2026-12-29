@@ -54,7 +54,7 @@ wheels = [
 
 [[package]]
 name = "astropy"
-version = "7.2.0"
+version = "7.2.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "astropy-iers-data" },
@@ -63,25 +63,25 @@ dependencies = [
     { name = "pyerfa" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7b/92/2dce2d48347efc3346d08ca7995b152d242ebd170c571f7c9346468d8427/astropy-7.2.0.tar.gz", hash = "sha256:ae48bc26b1feaeb603cd94bd1fa1aa39137a115fe931b7f13787ab420e8c3070", size = 7057774, upload-time = "2025-11-25T22:36:41.916Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/1e/af/afc7af7e0492f0ac3360198d21d611457103cdd61239798fe0ebfcd2a03d/astropy-7.2.4.tar.gz", hash = "sha256:88451384542a3549140ee44f2de4cfca9f27800a2f75ac83bbee7fa4f6a5b72f", size = 7132167, upload-time = "2026-11-17T22:45:50.322Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b4/6d/6330a844bad8dfc4875e0f2fa1db1fee87837ba9805aa8a8d048c071363a/astropy-7.2.0-cp311-abi3-macosx_10_9_x86_64.whl", hash = "sha256:efac04df4cc488efe630c2fff1992d6516dfb16a06e197fb68bc9e8e3b85def1", size = 6442332, upload-time = "2025-11-25T22:36:23.6Z" },
-    { url = "https://files.pythonhosted.org/packages/a6/ba/3418133ba144dfcd1530bca5a6b695f4cdd21a8abaaa2ac4e5450d11b028/astropy-7.2.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:52e9a7d9c86b21f1af911a2930cd0c4a275fb302d455c89e11eedaffef6f2ad0", size = 6413656, upload-time = "2025-11-25T22:36:26.548Z" },
-    { url = "https://files.pythonhosted.org/packages/be/ba/05e43b5a7d738316a097fa78524d3eaaff5986294b4a052d4adb3c45e7c0/astropy-7.2.0-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:97c370421b9bb13d4c762c7af06d172bad7c01bd5bcf88314f6913c3c235b770", size = 9758867, upload-time = "2025-11-25T22:36:28.661Z" },
-    { url = "https://files.pythonhosted.org/packages/c3/1c/f06ad85180e7dd9855aa5ede901bfc2be858d7bee17d4e978a14c0ecec14/astropy-7.2.0-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:2f39ce2c80211fbceb005d377a5478cd0d66c42aa1498d252f2239fe5a025c24", size = 9789007, upload-time = "2025-11-25T22:36:31.063Z" },
-    { url = "https://files.pythonhosted.org/packages/f8/fb/e4d35194a5009d7a73333079481a4ef1380a255d67b9c1db578151a5fb50/astropy-7.2.0-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:ad4d71db994d45f046a1a5449000cf0f88ab6367cb67658500654a0586d6ab19", size = 9748547, upload-time = "2025-11-25T22:36:33.154Z" },
-    { url = "https://files.pythonhosted.org/packages/36/ea/f990730978ae0a7a34705f885d2f3806928c5f0bc22eefd6a1a23539cc32/astropy-7.2.0-cp311-abi3-win32.whl", hash = "sha256:95161f26602433176483e8bde8ab1a8ca09148f5b4bf5190569a26d381091598", size = 6237228, upload-time = "2025-11-25T22:36:35.236Z" },
-    { url = "https://files.pythonhosted.org/packages/ec/bc/f4378f586dd63902c37d16f68f35f7d555b3b32e08ac6b1d633eb0a48805/astropy-7.2.0-cp311-abi3-win_amd64.whl", hash = "sha256:dc7c340ba1713e55c93071b32033f3153470a0f663a4d539c03a7c9b44020790", size = 6362868, upload-time = "2025-11-25T22:36:37.784Z" },
-    { url = "https://files.pythonhosted.org/packages/77/79/b6d4bf01913cfd4ce0cd4c1be5916beccdb92b2970bab8c827984231eae6/astropy-7.2.0-cp311-abi3-win_arm64.whl", hash = "sha256:0c428735a3f15b05c2095bc6ccb5f98a64bc99fb7015866af19ff8492420ddaf", size = 6221756, upload-time = "2025-11-25T22:36:39.852Z" },
+    { url = "https://files.pythonhosted.org/packages/5d/ce/b18a08f7bd8b954fb700f77fff93b92fb299a8ec41eff04c05ba8f996189/astropy-7.2.4-cp311-abi3-macosx_10_9_x86_64.whl", hash = "sha256:1b360cc55f6858903a7ab26681ad21cd466af2ee68771809c4bb253c8c4a49a0", size = 6515395, upload-time = "2026-11-17T22:45:31.247Z" },
+    { url = "https://files.pythonhosted.org/packages/a8/32/979c87bc4fd79bb6a9e076a868b62ea6c48eb0295b93f394a9a4d906511d/astropy-7.2.4-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:5f282be6f0f4d59a1d384f751721644bd742ff9e68a7c50aeb612f1e30c479ee", size = 6501261, upload-time = "2026-11-17T22:45:33.882Z" },
+    { url = "https://files.pythonhosted.org/packages/4c/46/bf48b955a02737aff6cf619fb8e0959247201687b86ff5b824b9c9c21964/astropy-7.2.4-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:ed46571f4306841cc47557210ff51998331e8f0e2577832ba057b490f59780fe", size = 9828980, upload-time = "2026-11-17T22:45:35.993Z" },
+    { url = "https://files.pythonhosted.org/packages/30/83/56b2d9904955315aca35e921eecc8307d330c7191b705cd4837b31a083d1/astropy-7.2.4-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:287f55c012e81dd8e54b3c8b0772133e9543005c661fda096f38ce5671d6581e", size = 9838883, upload-time = "2026-11-17T22:45:38.998Z" },
+    { url = "https://files.pythonhosted.org/packages/0e/f2/e0216153e6c6ed3b53617f416936187596f152b8c7b68a3e16b1cd414939/astropy-7.2.4-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:f9c1539b1be7fd9f9019989aea6d579b6b3777928c2e223f087eabc7bfd3dbef", size = 9797704, upload-time = "2026-11-17T22:45:42.157Z" },
+    { url = "https://files.pythonhosted.org/packages/a7/00/e024ecec1d512e2e382f1c587f641c37b146116a37b4ddefc0523f1dbab6/astropy-7.2.4-cp311-abi3-win32.whl", hash = "sha256:f3db4b59981b3c64262d111aa7241c450537bb61009f07634a57e5f1cb659279", size = 6285295, upload-time = "2026-11-17T22:45:44.406Z" },
+    { url = "https://files.pythonhosted.org/packages/46/93/7bd639b242f3c0d4e770d615daa0e8f3601590c37d6bdc1b5818d3fce140/astropy-7.2.4-cp311-abi3-win_amd64.whl", hash = "sha256:fa852bd23482a74f80892c94afdca3c883220eda417cbfe6d934a2d50182b3b0", size = 6409266, upload-time = "2026-11-17T22:45:46.396Z" },
+    { url = "https://files.pythonhosted.org/packages/d1/23/34008c3fe15d302093a847aa659a5f3912dbeee28471707421d89381b2b4/astropy-7.2.4-cp311-abi3-win_arm64.whl", hash = "sha256:012851d33255667cdb9d890aae44ce07bd57344d30414027d5b36e53b657ca00", size = 6299908, upload-time = "2026-11-17T22:45:48.349Z" },
 ]
 
 [[package]]
 name = "astropy-iers-data"
-version = "0.2026.4.27.1.3.2"
+version = "0.2026.12.28.0.32.20"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/16/e5/dc5474840c8b4ccf73db3475f88d9e40fcffa728f23e87707afa3460b30c/astropy_iers_data-0.2026.4.27.1.3.2.tar.gz", hash = "sha256:fc71b5b2e601afb1b8c4f22a35161c551d67469ec65502123591dae6a87d453b", size = 1931758, upload-time = "2026-04-27T01:03:45.375Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4f/3d/35363a25e7ca6f74f4e4207f09774a5e09d6133316a0c82dcc27cae322b8/astropy_iers_data-0.2026.12.28.0.32.20.tar.gz", hash = "sha256:3113920ea2d2150a1629241fb38904e10c249aea61f1468fd69e6bbf9336325a", size = 2014958, upload-time = "2026-12-28T00:33:27.364Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/25/14/1c50311a2873e8c89f0b1d0eda65cf572b360917b14b70ba9d0678fc6acc/astropy_iers_data-0.2026.4.27.1.3.2-py3-none-any.whl", hash = "sha256:3c09006b1b7c369a4dd9ba7e395b04cbfedb41a9253013b3bf7e5b8ac53a7699", size = 1988568, upload-time = "2026-04-27T01:03:43.278Z" },
+    { url = "https://files.pythonhosted.org/packages/42/db/8e06673659e5906ce3ee9b04d252a6f71615d0a972898ed9ffcb39782ee8/astropy_iers_data-0.2026.12.28.0.32.20-py3-none-any.whl", hash = "sha256:99eb69997d51dd81ec8667bc5645037ea9774cba26fa8d17a7fbcacbdb3f3857", size = 2012952, upload-time = "2026-12-28T00:33:25.721Z" },
 ]
 
 [[package]]

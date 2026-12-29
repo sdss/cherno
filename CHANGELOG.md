@@ -20,6 +20,10 @@
 
 * Require `sqlalchemy<2.1`. Newer versions use `psycopg` instead of `psycopg2` by default, which is not installed with `cherno`, and the Gaia queries failed with `No module named 'psycopg'`.
 
+### ⚙️ Engineering
+
+* Fix most of the warnings in the tests. Update astropy to 7.2.4 in the lockfile, which does not issue the `chararray` deprecation warnings with NumPy 2.5.
+
 
 ## 1.4.0b1 - December 27, 2026
 
