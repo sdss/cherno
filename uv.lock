@@ -4080,7 +4080,7 @@ requires-dist = [
     { name = "sdss-coordio", specifier = ">=1.18.1" },
     { name = "sdsstools", specifier = ">=1.5.5" },
     { name = "simple-pid", specifier = ">=1.0.1" },
-    { name = "sqlalchemy", specifier = ">=2.0.0" },
+    { name = "sqlalchemy", specifier = ">=2.0.0,<2.1.0" },
 ]
 
 [package.metadata.requires-dev]

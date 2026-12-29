@@ -18,7 +18,9 @@ dependencies = [
     "click-default-group>=1.2.2",
     "sdss-coordio>=1.18.1",
     "simple-pid>=1.0.1",
-    "sqlalchemy>=2.0.0",
+
+    # SQLAlchemy 2.1 uses psycopg, instead of psycopg2, for postgresql:// URLs.
+    "sqlalchemy>=2.0.0,<2.1.0",
     "psycopg2-binary>=2.9.5",
 
     # Pandas 2 does not provide wheels for Python 3.15.
