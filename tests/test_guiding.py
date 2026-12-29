@@ -16,6 +16,7 @@ import re
 import socket
 import time
 from functools import partial
+from unittest.mock import patch
 
 from typing import Any, Callable
 
@@ -405,9 +406,9 @@ async def test_extraction_timeout(command, calibs, simulate):
 def run_with_database(field: SimulatedField, fn: Callable[[], Any]):
     """Runs a function replacing the Gaia database with a simulated field."""
 
-    pandas.read_sql = field.read_sql  # ty: ignore[invalid-assignment]  # Mock.
-
-    return os.getpid(), fn()
+    # The process is reused by other tests, so the mock must be removed.
+    with patch.object(pandas, "read_sql", new=field.read_sql):
+        return os.getpid(), fn()
 
 
 def run_forever(*args):
