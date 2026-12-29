@@ -16,6 +16,7 @@ import re
 import socket
 import time
 from functools import partial
+from unittest.mock import patch
 
 from typing import Any, Callable
 
@@ -62,7 +63,7 @@ async def test_images_to_correction(
         use_astrometry_net=False,
         full_correction=True,
         write_proc=False,
-        fit_focus=observatory == "APO",
+        fit_focus=config["guider"]["fit_focus"],
     )
 
     assert astrometry.calls == []
@@ -81,9 +82,9 @@ async def test_images_to_correction(
         assert guide_data.e_data.nvalid == field.n_stars
         assert guide_data.e_data.fwhm_median == pytest.approx(fwhm, rel=0.1)
 
-    if observatory == "APO":
-        assert solution.focus_r2 > 0.9
-        assert solution.delta_focus == pytest.approx(-50 / 5.94, abs=2)
+    assert solution.focus_r2 > 0.9
+    delta_focus = -50 / config["focus_sensitivity"]
+    assert solution.delta_focus == pytest.approx(delta_focus, abs=2)
 
 
 @BOTH
@@ -175,6 +176,85 @@ async def test_user_offset(command, simulate, get_guider, actor):
 
     assert solution.delta_ra == pytest.approx(1.0, abs=0.05)
     assert solution.delta_dec == pytest.approx(-2.0, abs=0.05)
+
+
+@BOTH
+@pytest.mark.parametrize("best_focus", [-600.0, 200.0, 600.0])
+async def test_fixed_curvature_focus(command, simulate, get_guider, actor, best_focus):
+    """Measures the focus with a known curvature and moves M2 in the right direction."""
+
+    config["guider"]["focus_fit_method"] = "fixed_curvature"
+    actor.state.enabled_axes = ["focus"]
+
+    field = simulate(best_focus=best_focus, focus_blur=config["focus_blur"])
+    images = field.write_images(simulate_data=False)
+
+    solution = await get_guider(field).process(command, images, write_proc=False)
+
+    # Movement of M2 that places the best focus at zero offset.
+    expected = best_focus / config["focus_sensitivity"]
+    gain = config["guide_loop"]["focus"]["pid"]["k"]
+
+    assert solution.focus_r2 == pytest.approx(1, abs=0.01)
+    assert solution.fwhm_fit == pytest.approx(field.fwhm, abs=0.01)
+    assert solution.delta_focus == pytest.approx(-expected, abs=0.2)
+
+    # The correction moves M2 to the best focus at the fibres, not at the GFAs.
+    # Corrections smaller than the minimum are not applied.
+    correction = (expected + config["focus_zero_point"]) * gain
+    if abs(correction) < config["guide_loop"]["focus"]["min_correction"]:
+        correction = 0.0
+    assert solution.correction_applied[4] == pytest.approx(correction, abs=0.2)
+
+
+@BOTH
+@pytest.mark.parametrize("method", ["parabola", "fixed_curvature"])
+@pytest.mark.parametrize("zero_point", [None, 0.0, -60.0, 60.0])
+@pytest.mark.parametrize("start", [-120.0, 0.0, 120.0])
+async def test_focus_zero_point(
+    command, simulate, get_guider, actor, method: str, zero_point: float | None, start
+):
+    """The focus converges to the zero point from both sides.
+
+    ``start`` is the initial position of M2 relative to the best focus of the GFAs.
+
+    """
+
+    config["guider"]["focus_fit_method"] = method
+    if zero_point is None:
+        zero_point = config["focus_zero_point"]
+    else:
+        config["focus_zero_point"] = zero_point
+    actor.state.enabled_axes = ["focus"]
+
+    sensitivity = config["focus_sensitivity"]
+    focus = config["guide_loop"]["focus"]
+    max_error = focus["min_correction"] / focus["pid"]["k"]
+
+    # Only the fixed curvature method needs a simulation with a realistic blur.
+    blur = {"focus_blur": config["focus_blur"]} if method == "fixed_curvature" else {}
+    field = simulate(best_focus=-start * sensitivity, **blur)
+    guider = get_guider(field)
+
+    m2 = start
+    for exposure_no in range(1, 11):
+        images = field.write_images(exposure_no, simulate_data=False)
+        solution = await guider.process(command, images, write_proc=False)
+
+        # The measured value is always relative to the GFAs.
+        assert solution.delta_focus == pytest.approx(m2, abs=0.2)
+
+        correction = solution.correction_applied[4]
+        error = m2 - zero_point
+        if abs(error) > max_error + 1:
+            assert correction * error < 0
+        elif abs(error) < max_error - 1:
+            assert correction == 0
+
+        m2 += correction
+        field.best_focus = -m2 * sensitivity
+
+    assert abs(m2 - zero_point) <= max_error + 1
 
 
 class Telescope:
@@ -325,9 +405,9 @@ async def test_extraction_timeout(command, calibs, simulate):
 def run_with_database(field: SimulatedField, fn: Callable[[], Any]):
     """Runs a function replacing the Gaia database with a simulated field."""
 
-    pandas.read_sql = field.read_sql  # ty: ignore[invalid-assignment]  # Mock.
-
-    return os.getpid(), fn()
+    # The process is reused by other tests, so the mock must be removed.
+    with patch.object(pandas, "read_sql", new=field.read_sql):
+        return os.getpid(), fn()
 
 
 def run_forever(*args):

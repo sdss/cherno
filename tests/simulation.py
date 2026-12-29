@@ -117,6 +117,9 @@ class SimulatedField:
         Number of stars in each camera.
     best_focus
         Focus offset, in microns, at which the FWHM is minimal.
+    focus_blur
+        If set, the blur due to the defocus, in arcsec per micron, is added in
+        quadrature to the FWHM. Otherwise the FWHM is a parabola.
 
     """
 
@@ -129,6 +132,7 @@ class SimulatedField:
     scale_error: float = 1.0
     n_stars: int = 12
     best_focus: float = 0.0
+    focus_blur: float | None = None
     fwhm: float = 1.3
     seed: int = 1
     solved_cameras: tuple[int, ...] = CAMERAS
@@ -229,6 +233,10 @@ class SimulatedField:
         """Returns the FWHM for a camera, in arcsec."""
 
         focus_offset = config["cameras"]["focus_offset"][f"gfa{camera}"]
+
+        if self.focus_blur is not None:
+            blur = self.focus_blur * (focus_offset - self.best_focus)
+            return float(numpy.hypot(self.fwhm, blur))
 
         return self.fwhm + 0.7 * ((focus_offset - self.best_focus) / 300) ** 2
 

@@ -1191,7 +1191,8 @@ class Guider:
             and data.focus_coeff[0] > 0
         ):
             do_focus = True
-            coro = apply_focus_correction(self.command, self.pids, data.delta_focus)
+            focus_error = get_focus_error(data.delta_focus)
+            coro = apply_focus_correction(self.command, self.pids, focus_error)
             correct_tasks.append(coro)
         elif apply_focus:
             self.command.warning("Focus fit poorly constrained. Not correcting focus.")
@@ -1253,7 +1254,7 @@ class Guider:
                     self.pids,
                     delta_radec=(data.delta_ra, data.delta_dec),
                     delta_rot=data.delta_rot if data.fit_mode == "full" else None,
-                    delta_focus=data.delta_focus if do_focus else None,
+                    delta_focus=get_focus_error(data.delta_focus) if do_focus else None,
                     full=full,
                     wait_for_correction=wait_for_correction,
                 )
@@ -1541,6 +1542,21 @@ class Guider:
         guide_data.wcs = wcs
 
 
+def get_focus_error(delta_focus: float) -> float:
+    """Returns the distance from M2 to the best focus at the fibres, in microns.
+
+    ``delta_focus`` is relative to the best focus measured by the GFAs. The best focus
+    at the fibres is at ``focus_zero_point`` from it.
+
+    """
+
+    # The focus was not measured.
+    if delta_focus == -999.0:
+        return delta_focus
+
+    return delta_focus - config.get("focus_zero_point", 0.0)
+
+
 def get_proc_headers(
     data: AstrometricSolution,
     guider_state: ChernoState,
@@ -1577,6 +1593,7 @@ def get_proc_headers(
     focus_pid_k = guide_loop["focus"]["pid"]["k"]
     focus_pid_td = guide_loop["focus"]["pid"].get("td", 0.0)
     focus_pid_ti = guide_loop["focus"]["pid"].get("ti", 0.0)
+    focus_fit_method = config["guider"].get("focus_fit_method", "parabola")
 
     if "scale" in guide_loop:
         scale_pid_k = guide_loop["scale"]["pid"]["k"]
@@ -1593,6 +1610,7 @@ def get_proc_headers(
     delta_rot = data.delta_rot
     delta_scale = data.delta_scale
     delta_focus = data.delta_focus
+    focus_zero_point = config.get("focus_zero_point", 0.0)
 
     cra, cdec, crot, cscl, cfoc = data.correction_applied
 
@@ -1660,6 +1678,7 @@ def get_proc_headers(
 
     header.append(("FWHM", guide_data.e_data.fwhm_median, "Mesured FWHM [arcsec]"))
     header.append(("FWHMFIT", data.fwhm_fit, "Fitted FWHM [arcsec]"))
+    header.append(("FOCUSFIT", focus_fit_method, "Method used to fit the focus"))
 
     header.append(("RMS", rms, "Guide RMS [arcsec]"))
     header.append(("FITMODE", data.fit_mode, "Fit mode (full or RA/Dec)"))
@@ -1675,6 +1694,7 @@ def get_proc_headers(
     header.append(("DELTAROT", delta_rot, "Rotator measured delta [arcsec]"))
     header.append(("DELTASCL", delta_scale, "Scale measured factor"))
     header.append(("DELTAFOC", delta_focus, "Focus delta [microns]"))
+    header.append(("FOCUSZP", focus_zero_point, "Focus zero point [microns]"))
 
     header.append(("CORR_RA", cra, "RA applied correction [arcsec]"))
     header.append(("CORR_DEC", cdec, "Dec applied correction [arcsec]"))

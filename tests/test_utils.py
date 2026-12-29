@@ -43,7 +43,7 @@ from cherno.utils import (
 )
 
 
-# Focus offsets similar to those at APO.
+# Focus offsets similar to the initial ones at APO.
 FOCUS_OFFSETS = [-35.5, -50, -305, 0, 185, 300]
 
 
@@ -100,28 +100,113 @@ def test_focus_fit_ignores_invalid(tmp_path: pathlib.Path):
     assert focus_fit(data)[1] == pytest.approx(40)
 
 
-def test_focus_fit_weights(tmp_path: pathlib.Path):
-    """Regions for which the fit has large residuals have less weight."""
-
-    data = get_focus_data(tmp_path)
-    for camera_data in data:
-        camera_data.regions["residual_fit"] = 0.01
-        camera_data.regions.loc[0, ["fwhm", "residual_fit"]] = (5, 100)
-
-    assert focus_fit(data)[1] == pytest.approx(40, abs=0.1)
-
-
 def test_focus_fit_few_cameras(tmp_path: pathlib.Path):
     with pytest.raises(ChernoError, match="Not enough data points"):
         focus_fit(get_focus_data(tmp_path)[0:2])
 
 
-def test_focus_fit_plot(tmp_path: pathlib.Path):
-    focus_fit(get_focus_data(tmp_path), plot=True)
+@pytest.mark.parametrize("method", ["parabola", "fixed_curvature"])
+def test_focus_fit_plot(tmp_path: pathlib.Path, method: str):
+    focus_fit(get_focus_data(tmp_path), plot=True, method=method)
     assert (tmp_path / "focus" / "focus-61055-1.pdf").exists()
 
-    focus_fit(get_focus_data(tmp_path), plot=tmp_path / "test.pdf")
+    focus_fit(get_focus_data(tmp_path), plot=tmp_path / "test.pdf", method=method)
     assert (tmp_path / "test.pdf").exists()
+
+
+def get_defocus_data(path: pathlib.Path, best: float, noise: float = 0.0):
+    """Returns data in which the seeing and the defocus are added in quadrature."""
+
+    data = get_focus_data(path)
+    rng = numpy.random.default_rng(1)
+
+    for camera in data:
+        fwhm = numpy.hypot(1.2, config["focus_blur"] * (camera.focus_offset - best))
+        fwhm = fwhm + rng.normal(0, noise, len(camera.regions))
+        camera.regions = camera.regions.assign(fwhm=fwhm)
+        camera.fwhm_median = numpy.median(fwhm)
+
+    return data
+
+
+@pytest.mark.parametrize("observatory", ["APO", "LCO"], indirect=True)
+def test_focus_fit_default_method(tmp_path: pathlib.Path, observatory: str):
+    """The new method must be enabled in the configuration."""
+
+    data = get_defocus_data(tmp_path, 200, noise=0.05)
+
+    assert config["guider"]["focus_fit_method"] == "parabola"
+    assert focus_fit(data) == focus_fit(data, method="parabola")
+
+    config["guider"]["focus_fit_method"] = "fixed_curvature"
+    assert focus_fit(data) == focus_fit(data, method="fixed_curvature")
+    assert focus_fit(data) != focus_fit(data, method="parabola")
+
+
+@pytest.mark.parametrize("observatory", ["APO", "LCO"], indirect=True)
+@pytest.mark.parametrize("best", [-800.0, -100.0, 0.0, 40.0, 800.0])
+def test_focus_fit_fixed_curvature(
+    tmp_path: pathlib.Path,
+    observatory: str,
+    best: float,
+):
+    """Recovers the focus, even when it is outside the range of the cameras."""
+
+    fwhm, x_min, a, b, c, r2 = focus_fit(
+        get_defocus_data(tmp_path, best),
+        method="fixed_curvature",
+    )
+
+    assert fwhm == pytest.approx(1.2)
+    assert x_min == pytest.approx(best, abs=1e-6)
+    assert r2 == pytest.approx(1)
+
+    # The coefficients are consistent with the focus and FWHM.
+    assert a > 0
+    assert -b / (2 * a) == pytest.approx(best, abs=1e-6)
+    assert a * best**2 + b * best + c == pytest.approx(1.2)
+
+
+@pytest.mark.parametrize("observatory", ["APO", "LCO"], indirect=True)
+@pytest.mark.parametrize("best", [-800.0, 800.0])
+def test_focus_fit_fixed_curvature_noise(
+    tmp_path: pathlib.Path,
+    observatory: str,
+    best: float,
+):
+    """Far from focus the parabola is biased but the fixed curvature is not."""
+
+    data = get_defocus_data(tmp_path, best, noise=0.03)
+
+    assert focus_fit(data, method="fixed_curvature")[1] == pytest.approx(best, abs=60)
+    assert abs(focus_fit(data, method="parabola")[1] - best) > 100
+
+
+def test_focus_fit_fixed_curvature_number_stars(tmp_path: pathlib.Path):
+    """All cameras have the same weight regardless of the number of stars."""
+
+    data = get_defocus_data(tmp_path, 40)
+    data[0].regions = data[0].regions.assign(fwhm=2.0)
+    results = focus_fit(data, method="fixed_curvature")
+
+    data[0].regions = data[0].regions.head(1)
+    assert focus_fit(data, method="fixed_curvature") == pytest.approx(results)
+
+
+def test_focus_fit_fixed_curvature_invalid(tmp_path: pathlib.Path):
+    """The defocus cannot be larger than what is allowed by the measured FWHM."""
+
+    data = get_defocus_data(tmp_path, 40)
+    for camera, fwhm in zip(data, [0.5, 0.5, 2.0, 0.4, 0.3, 0.2]):
+        camera.regions = camera.regions.assign(fwhm=fwhm)
+
+    with pytest.raises(ChernoError, match="fitted FWHM is not valid"):
+        focus_fit(data, method="fixed_curvature")
+
+
+def test_focus_fit_invalid_method(tmp_path: pathlib.Path):
+    with pytest.raises(ChernoError, match="Invalid focus fit method 'bad'"):
+        focus_fit(get_focus_data(tmp_path), method="bad")
 
 
 def test_get_mp_context():

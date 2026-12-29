@@ -47,12 +47,12 @@ cameras:
   focus: [gfa1, gfa2, gfa3, gfa4, gfa5, gfa6]
   max_ccd_temperature: -8
   focus_offset:
-    gfa1: 0
-    gfa2: 0
-    gfa3: 0
-    gfa4: 0
-    gfa5: 0
-    gfa6: 0
+    gfa1: 64
+    gfa2: 337
+    gfa3: -325
+    gfa4: -90
+    gfa5: -567
+    gfa6: 180
   rotation:
     gfa1: 300
     gfa2: 0
@@ -60,19 +60,21 @@ cameras:
     gfa4: 120
     gfa5: 180
     gfa6: 240
-  focus_weight:
-    gfa1: 1
-    gfa2: 1
-    gfa3: 1
-    gfa4: 1
-    gfa5: 1
-    gfa6: 1
 
 pixel_scale: 0.146
 
 focus_sensitivity: 7.25
 
-enabled_axes: ['ra', 'dec', 'rot']
+# M2 position of the best focus at the fibres relative to the best focus measured by the
+# GFAs, in microns. The focus corrections move M2 to this position.
+# Same value as focus_offset in fps_calibrations.
+focus_zero_point: -25
+
+# Increase in FWHM with defocus at the focal plane, in arcsec per micron. Only used if
+# guider.focus_fit_method is fixed_curvature. Measured from focus sweeps.
+focus_blur: 0.0012
+
+enabled_axes: ['ra', 'dec', 'rot', 'focus']
 
 # The integral term (ti) is multiplied by the time between exposures, in seconds.
 guide_loop:
@@ -106,7 +108,8 @@ guider:
   astrometry_net_use_all_regions: false
   astrometry_dir: ./astrometry
   focus_r2_threshold: 0.2
-  fit_focus: false
+  fit_focus: true
+  focus_fit_method: parabola  # parabola or fixed_curvature
   correct_at_target_rms: true
   plot_focus: false
   auto_radec_min: 2

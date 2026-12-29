@@ -41,6 +41,9 @@ warnings.simplefilter("ignore", category=CoordIOUserWarning)
 # One process for each GFA camera.
 N_WORKERS = 6
 
+# Methods to fit the focus.
+FOCUS_FIT_METHODS = ["parabola", "fixed_curvature"]
+
 
 def get_mp_context():
     """Returns the ``multiprocessing`` context to use to start processes.
@@ -250,14 +253,70 @@ async def run_in_executor(
     return result
 
 
+def fixed_curvature_fit(
+    offset: numpy.ndarray,
+    fwhm: numpy.ndarray,
+    blur: float,
+) -> tuple[float, float, float]:
+    r"""Fits the focus using a known relationship between defocus and FWHM.
+
+    The seeing and the blur due to the defocus are added in quadrature
+
+    .. math::
+
+        {\rm FWHM}^2 = s^2 + k^2 (x - x_0)^2
+
+    where :math:`x` is the focus offset of each camera and :math:`k` only depends on
+    the telescope. This is a linear fit with two parameters, :math:`s` and the offset
+    to the optimal focus, :math:`x_0`,
+
+    .. math::
+
+        {\rm FWHM}^2 - k^2 x^2 = (s^2 + k^2 x_0^2) - 2 k^2 x_0 x
+
+    Parameters
+    ----------
+    offset
+        The focus offset of each camera, in microns.
+    fwhm
+        The FWHM of each camera, in arcsec.
+    blur
+        The increase in FWHM with defocus, :math:`k`, in arcsec per micron.
+
+    Returns
+    -------
+    results
+        A tuple with the square of the FWHM at the optimal focus, which can be negative
+        if the data do not follow the model, the offset to the optimal focus in
+        microns, and the r2 coefficient.
+
+    """
+
+    fwhm2 = fwhm**2
+
+    slope, intercept = numpy.polyfit(offset, fwhm2 - (blur * offset) ** 2, 1)
+
+    x_min = -slope / (2 * blur**2)
+    seeing2 = intercept - (blur * x_min) ** 2
+
+    residuals = fwhm2 - seeing2 - (blur * (offset - x_min)) ** 2
+    ss_res = numpy.sum(residuals**2)
+    ss_tot = numpy.sum((fwhm2 - fwhm2.mean()) ** 2)
+
+    return float(seeing2), float(x_min), float(1 - ss_res / ss_tot)
+
+
 def focus_fit(
     e_data: list[ExtractionData],
     plot: pathlib.Path | str | bool | None = None,
+    method: str | None = None,
 ) -> tuple[float, float, float, float, float, float]:
     """Determines the optimal focus.
 
-    Performs a least-squares polynomial fit to the focus data using
-    a quadratic polynomial. Also calculates the r2 coefficient.
+    With the ``parabola`` method, performs a least-squares fit of a quadratic
+    polynomial to the FWHM of all the stars. With ``fixed_curvature``, fits the
+    median FWHM of each camera using the known increase of the FWHM with defocus,
+    ``focus_blur`` (see `.fixed_curvature_fit`). Also calculates the r2 coefficient.
 
     Parameters
     ----------
@@ -267,14 +326,23 @@ def focus_fit(
     plot
         The path where to save the generated plot. If `None`, does not generate
         a plot.
+    method
+        The method used to fit the focus, ``parabola`` or ``fixed_curvature``. If
+        `None`, uses ``guider.focus_fit_method`` from the configuration.
 
     Returns
     -------
     results
         A tuple with the fitted FWHM, offset to the optimal focus in microns,
-        coefficients of the fitted quadratic polynomial, and r2 coefficient.
+        coefficients of the fitted quadratic polynomial, and r2 coefficient. With
+        ``fixed_curvature`` the coefficients are those of the parabola that
+        approximates the FWHM around the optimal focus.
 
     """
+
+    method = method or config["guider"].get("focus_fit_method", "parabola")
+    if method not in FOCUS_FIT_METHODS:
+        raise ChernoError(f"Invalid focus fit method {method!r}.")
 
     def f(x, a, b, c):
         return a * x**2 + b * x + c
@@ -282,7 +350,6 @@ def focus_fit(
     cam = []
     x = []
     y = []
-    weights = []
 
     for e_d in e_data:
         valid = e_d.regions.loc[e_d.regions.fwhm_valid == 1]
@@ -294,38 +361,47 @@ def focus_fit(
 
         y += valid.fwhm.values.tolist()
 
-        # Calculate the weights as the inverse variance of the FWHM measurement.
-        # Also add a subjective estimation of how reliable each camera is.
-        if "residual_fit" in e_d.regions:
-            residual_fit = valid["residual_fit"]
-            ivar = 1 / (residual_fit**2)
-            ivar_camera = config["cameras"]["focus_weight"][e_d.camera] * ivar
-            weights += ivar_camera.values.tolist()
-        else:
-            weights += [1.0] * len(valid)
-
     cam = numpy.array(cam)
     x = numpy.array(x)
     y = numpy.array(y)
-    weights = numpy.array(weights)
-    weights = weights / weights.max()
 
     if len(numpy.unique(x)) < 3:
         raise ChernoError("Not enough data points to fit focus.")
 
-    # Perform polynomial fit.
-    a, b, c = numpy.polyfit(x, y, 2, w=weights, full=False)
+    if method == "fixed_curvature":
+        blur = config["focus_blur"]
 
-    # Determine the r2 coefficient. See https://bit.ly/3LmH76j
-    f_i = a * x**2 + b * x + c
-    ybar = numpy.sum(y) / len(y)
-    ss_res = numpy.sum((y - f_i) ** 2)
-    ss_tot = numpy.sum((y - ybar) ** 2)
-    r2 = 1 - ss_res / ss_tot
+        # Use one point per camera so that they do not depend on the number of stars.
+        cameras = numpy.unique(cam)
+        cam_x = numpy.array([x[cam == icam][0] for icam in cameras])
+        cam_fwhm = numpy.array([numpy.median(y[cam == icam]) for icam in cameras])
 
-    # Calculate the focus of the parabola and the associated FWHM.
-    x_min = -b / 2 / a
-    fwhm_fit = a * x_min**2 + x_min * b + c
+        seeing2, x_min, r2 = fixed_curvature_fit(cam_x, cam_fwhm, blur)
+
+        if seeing2 <= 0:
+            raise ChernoError("The fitted FWHM is not valid.")
+
+        fwhm_fit = float(numpy.sqrt(seeing2))
+
+        # Coefficients of the parabola that approximates the FWHM around the minimum.
+        a = blur**2 / (2 * fwhm_fit)
+        b = -2 * a * x_min
+        c = fwhm_fit + a * x_min**2
+
+    else:
+        # Perform polynomial fit.
+        a, b, c = numpy.polyfit(x, y, 2)
+
+        # Determine the r2 coefficient. See https://bit.ly/3LmH76j
+        f_i = f(x, a, b, c)
+        ybar = numpy.sum(y) / len(y)
+        ss_res = numpy.sum((y - f_i) ** 2)
+        ss_tot = numpy.sum((y - ybar) ** 2)
+        r2 = 1 - ss_res / ss_tot
+
+        # Calculate the focus of the parabola and the associated FWHM.
+        x_min = -b / 2 / a
+        fwhm_fit = a * x_min**2 + x_min * b + c
 
     if plot is not None:
         if isinstance(plot, (str, pathlib.Path)):
@@ -358,13 +434,16 @@ def focus_fit(
             x0 = numpy.min(x)
             x1 = numpy.max(x)
             xs = numpy.linspace(x0 - 0.1 * (x1 - x0), x1 + 0.1 * (x1 - x0))
-            ys = a * xs**2 + b * xs + c
+            if method == "fixed_curvature":
+                ys = numpy.hypot(fwhm_fit, config["focus_blur"] * (xs - x_min))
+            else:
+                ys = f(xs, a, b, c)
             ax.plot(
                 xs,
                 ys,
                 "r-",
                 lw=2.0,
-                label="Fitted polynomial",
+                label="Fitted curve",
             )
 
             ax.axvline(
