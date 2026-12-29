@@ -14,6 +14,7 @@ import asyncio
 import os
 import pathlib
 from collections import deque
+from functools import partial
 from types import SimpleNamespace
 
 from typing import Any
@@ -33,6 +34,7 @@ from cherno.exceptions import ChernoError
 from cherno.guider import (
     AstrometricSolution,
     AxesPID,
+    get_focus_error,
     get_proc_headers,
     write_proc_image,
 )
@@ -183,7 +185,12 @@ async def test_large_fwhm_not_in_scale_history(actor, field, process):
     assert len(actor.state.scale_history) == 0
 
 
-async def test_astrometry_net_options(actor, field, guider, process):
+async def test_astrometry_net_options(actor, field, guider, process, monkeypatch):
+    # The guider uses the current time. Use the time of the simulated images because the
+    # refraction changes the coordinates by up to 0.2 degrees during the day.
+    gfa_to_radec = partial(cherno.guider.gfa_to_radec, obstime=field.obstime.jd)
+    monkeypatch.setattr(cherno.guider, "gfa_to_radec", gfa_to_radec)
+
     actor.state.astrometry_net_odds = 8
     await process(correct=False)
 
@@ -191,9 +198,10 @@ async def test_astrometry_net_options(actor, field, guider, process):
     assert len(calls) == len(CAMERAS)
     assert calls[0]["odds_to_solve"] == 10**8
 
-    # The coordinates passed are the approximate centre of the camera.
+    # The coordinates passed are the approximate centre of the camera. They are observed
+    # coordinates while the WCS is in ICRS, so they differ by about 0.07 degrees.
     for camera, call in zip(CAMERAS, calls):
-        ra, dec = field.stars[camera].select("ra", "dec").mean().row(0)
+        ra, dec = map(float, field.get_wcs(camera).pixel_to_world_values(1024, 1024))
         assert (call["ra"], call["dec"]) == pytest.approx((ra, dec), abs=0.1)
         assert call["files"][0].name == f"gimg-gfa{camera}n-0001.xyls"
 
@@ -669,6 +677,54 @@ class TestCorrect:
         assert solution.correction_applied == pytest.approx([-1, 2, -10, 0, 30])
         assert actor.state.status == GuiderStatus.EXPOSING
 
+    @pytest.mark.parametrize("observatory", ["APO", "LCO"], indirect=True)
+    @pytest.mark.parametrize("zero_point", [None, 0.0, -25.0, 40.0])
+    async def test_focus_zero_point(
+        self, observatory: str, actor, command, guider, solution, zero_point
+    ):
+        """The focus corrections move M2 to the zero point."""
+
+        if zero_point is None:
+            zero_point = {"APO": 0, "LCO": -25}[observatory]
+            assert config["focus_zero_point"] == zero_point
+        else:
+            config["focus_zero_point"] = zero_point
+
+        actor.state.enabled_axes = ["focus"]
+        await guider.correct(solution, full=observatory == "LCO")
+
+        # At LCO full corrections do not use the PID loop.
+        gain = 1 if observatory == "LCO" else 0.3
+        expected = (100 + zero_point) * gain
+
+        assert solution.correction_applied[4] == pytest.approx(expected)
+        assert solution.delta_focus == -100
+
+        command_string = command.send_command.call_args.args[1]
+        if observatory == "LCO":
+            assert float(command_string.split(",")[3].split()[0]) == expected
+        else:
+            value = command_string.removeprefix("set focus=").split()[0]
+            assert float(value) == pytest.approx(expected)
+
+    @pytest.mark.parametrize("observatory", ["APO", "LCO"], indirect=True)
+    async def test_focus_not_measured(self, observatory, command, guider, solution):
+        """The zero point is not applied if the focus was not measured."""
+
+        config["focus_zero_point"] = -25
+        assert get_focus_error(-999.0) == -999.0
+
+        solution.delta_focus = -999.0
+        await guider.correct(solution, full=True)
+
+        assert solution.correction_applied[4] == 0
+
+    def test_focus_zero_point_not_defined(self, guider):
+        """The zero point is optional."""
+
+        config.pop("focus_zero_point")
+        assert get_focus_error(-100.0) == -100
+
     @pytest.fixture()
     def timeouts(self, command):
         """The telescope does not reply to commands that include these strings."""
@@ -803,24 +859,24 @@ class TestCorrect:
             await guider.correct(solution)
 
     @pytest.mark.parametrize("observatory", ["LCO"], indirect=True)
-    async def test_lco(self, actor, command, guider, solution):
-        """Focus corrections are disabled by default at LCO."""
+    @pytest.mark.parametrize("enabled", [True, False])
+    async def test_lco(self, actor, command, guider, solution, enabled: bool):
+        """The corrections are sent in one command. Focus is enabled by default."""
+
+        assert "focus" in actor.state.enabled_axes
+        if not enabled:
+            actor.state.enabled_axes = ["ra", "dec", "rot"]
+        # The focus is corrected to the zero point.
+        focus = 100.0 + config["focus_zero_point"] if enabled else 0.0
 
         solution.delta_rot = 20.0
         await guider.correct(solution, full=True, wait_for_correction=False)
 
         ((name, command_string),) = [c.args for c in command.send_command.mock_calls]
         assert name == "lcotcc"
-        assert command_string.endswith(",0.0 /waittime=0")
-        assert solution.correction_applied == pytest.approx([-1, 2, -20, 0, 0])
+        assert command_string.endswith(f",{focus} /waittime=0")
+        assert solution.correction_applied == pytest.approx([-1, 2, -20, 0, focus])
         assert actor.state.status == GuiderStatus.EXPOSING
-
-    @pytest.mark.parametrize("observatory", ["LCO"], indirect=True)
-    async def test_lco_focus(self, actor, command, guider, solution):
-        actor.state.enabled_axes.append("focus")
-        await guider.correct(solution, full=True)
-
-        assert solution.correction_applied[4] == 100.0
 
     @pytest.mark.parametrize("observatory", ["LCO"], indirect=True)
     async def test_lco_too_large(self, actor, command, guider, solution):
@@ -893,6 +949,7 @@ async def test_proc_image(actor, field, process, mocker):
     assert header["DELTARA"] == solution.delta_ra
     assert header["CORR_RA"] == solution.correction_applied[0] != 0
     assert header["FWHM"] == guide_data.e_data.fwhm_median
+    assert header["FOCUSFIT"] == "parabola"
     assert header["SPEXPNG"] is True
     assert header["SPIMGNO"] == 99
     assert header["BIASFILE"].endswith("bias.fits")
@@ -930,6 +987,7 @@ async def test_proc_headers_disabled_axes(actor):
         False,
     ]
     assert values["DELTARA"] == -999.0
+    assert values["FOCUSZP"] == config["focus_zero_point"]
 
 
 async def test_no_command(field, get_guider):
