@@ -2445,7 +2445,7 @@ wheels = [
 
 [[package]]
 name = "sdss-cherno"
-version = "1.4.0b2"
+version = "1.4.0"
 source = { editable = "." }
 dependencies = [
     { name = "astropy" },
