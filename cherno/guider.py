@@ -71,7 +71,13 @@ warnings.filterwarnings(
 )
 warnings.filterwarnings("ignore", category=RuntimeWarning)
 
-__all__ = ["Guider", "GuideData", "AstrometricSolution", "AxesPID"]
+__all__ = [
+    "Guider",
+    "GuideData",
+    "AstrometricSolution",
+    "AxesPID",
+    "get_proc_data",
+]
 
 
 def _radec2wokxy_copy(*args, **kwargs):
@@ -1730,7 +1736,12 @@ def write_proc_image(
     header_updates: list | None = None,
     gaia_matches: polars.DataFrame | None = None,
 ):
-    """Writes the processed image to disk."""
+    """Writes the results of processing an image to disk.
+
+    The first extension has the header but not the calibrated image, to save disk
+    space. Use `.get_proc_data` to recreate it from the raw image.
+
+    """
 
     niceness = os.nice(0)
     dnice = 5 - niceness
@@ -1740,27 +1751,32 @@ def write_proc_image(
     # Mostly coppied from write_proc_image method on guider
     ext_data = guide_data.extraction_data
 
-    proc_hdu = fits.open(str(guide_data.path)).copy()
-    header = proc_hdu[1].header
+    with fits.open(str(guide_data.path)) as raw_hdu:
+        raw_data = raw_hdu[1].data
+        header = raw_hdu[1].header.copy()
+        proc_hdu = fits.HDUList([raw_hdu[0].copy()])
+
+    # These describe the pixels of the raw image, which are not saved.
+    for keyword in ["BSCALE", "BZERO", "CHECKSUM", "DATASUM"]:
+        header.remove(keyword, ignore_missing=True)
 
     calibs = config["calib"][guide_data.camera]
 
-    # apply calibs again for writing the processed image data (done in extraction
-    # phase too, but data not saved)
+    # apply calibs again to measure the background (done in extraction phase too,
+    # but data not saved)
     bias_path = calibs["bias"]
     dark_path = calibs["dark"]
     flat_path = calibs["flat"]
 
     # flat/bias/dark adjust the raw image
     _calib_data = apply_calibs(
-        data=proc_hdu[1].data,
+        data=raw_data,
         bias_path=bias_path,
         dark_path=dark_path,
         flat_path=flat_path,
-        gain=proc_hdu[1].header["GAIN"],
-        exptime=proc_hdu[1].header["EXPTIMEN"],
+        gain=header["GAIN"],
+        exptime=header["EXPTIMEN"],
     )
-    proc_hdu[1].data = _calib_data
     header["BKG_ADU"] = (
         numpy.median(_calib_data),
         "background (median) counts in calibrated frame",
@@ -1769,6 +1785,10 @@ def write_proc_image(
     header["BIASFILE"] = bias_path
     header["FLATFILE"] = flat_path
     header["DARKFILE"] = dark_path
+
+    # Same position and name as in the raw image, but without data.
+    proc_hdu.append(fits.ImageHDU(header=header))
+    header = proc_hdu[1].header
 
     rec = to_table(guide_data.extraction_data.regions).as_array()
     proc_hdu.append(fits.BinTableHDU(rec, name="CENTROIDS"))
@@ -1799,3 +1819,49 @@ def write_proc_image(
 
     # probably not necessary to add this to the guide_data anymore
     guide_data.proc_image = proc_path
+
+
+def get_proc_data(
+    proc_path: str | pathlib.Path,
+    raw_path: str | pathlib.Path | None = None,
+    calib_dir: str | pathlib.Path | None = None,
+) -> numpy.ndarray:
+    """Returns the calibrated image that corresponds to a ``proc-`` file.
+
+    The ``proc-`` files do not include the calibrated image, which is recreated from
+    the raw image and the calibrations in the header. Files written by older versions
+    of ``cherno`` have the image, and in that case it is returned without changes.
+
+    Parameters
+    ----------
+    proc_path
+        The path to the ``proc-`` file.
+    raw_path
+        The path to the raw image. By default, the file in the same directory without
+        the ``proc-`` prefix.
+    calib_dir
+        The directory with the calibrations. By default, uses the paths in the header.
+
+    """
+
+    path = pathlib.Path(proc_path)
+
+    with fits.open(path) as proc_hdu:
+        header = proc_hdu[1].header
+        if proc_hdu[1].data is not None:
+            return proc_hdu[1].data
+
+    if raw_path is None:
+        raw_path = path.with_name(path.name.removeprefix("proc-"))
+
+    calibs = [pathlib.Path(header[f"{name}FILE"]) for name in ("BIAS", "DARK", "FLAT")]
+    if calib_dir is not None:
+        calibs = [pathlib.Path(calib_dir) / calib.name for calib in calibs]
+
+    with fits.open(raw_path) as raw_hdu:
+        return apply_calibs(
+            raw_hdu[1].data,
+            *calibs,
+            gain=header["GAIN"],
+            exptime=header["EXPTIMEN"],
+        )
