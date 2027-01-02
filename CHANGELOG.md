@@ -1,5 +1,12 @@
 # Changelog
 
+## Next release
+
+### 🔧 Fixed
+
+* [#63](https://github.com/sdss/cherno/pull/63): Changing the guide cameras with `set cameras guide` now has effect in the next exposure. Before, once the guider had converged, it kept using the previous cameras until it needed a new full solution.
+
+
 ## 1.4.0 - December 30, 2026
 
 ### 🚀 New
