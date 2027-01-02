@@ -22,11 +22,7 @@ import polars
 from astropy.table import Table
 
 
-__all__ = ["PANDAS_VERSION", "from_pandas", "to_pandas", "to_table", "read_sql"]
-
-
-#: The major version of pandas.
-PANDAS_VERSION = int(pandas.__version__.split(".")[0])
+__all__ = ["from_pandas", "to_pandas", "to_table", "read_sql"]
 
 
 def from_pandas(df: pandas.DataFrame, index: str | None = None) -> polars.DataFrame:
