@@ -28,7 +28,6 @@ from astropy.wcs import WCS, FITSFixedWarning
 from scipy.spatial import KDTree
 from simple_pid.pid import PID
 
-import coordio.guide
 from clu.command import FakeCommand
 from coordio import calibration, defaults
 from coordio.guide import (
@@ -39,12 +38,10 @@ from coordio.guide import (
     gfa_to_radec,
     radec_to_gfa,
 )
-from coordio.utils import radec2wokxy
 
 from cherno import config, log
 from cherno.astrometry import AstrometryNet
 from cherno.dataframes import (
-    PANDAS_VERSION,
     from_pandas,
     read_sql,
     to_pandas,
@@ -72,25 +69,6 @@ warnings.filterwarnings(
 warnings.filterwarnings("ignore", category=RuntimeWarning)
 
 __all__ = ["Guider", "GuideData", "AstrometricSolution", "AxesPID"]
-
-
-def _radec2wokxy_copy(*args, **kwargs):
-    """Calls ``radec2wokxy`` with copies of the input arrays."""
-
-    args = [numpy.array(aa) if isinstance(aa, numpy.ndarray) else aa for aa in args]
-    for key, value in kwargs.items():
-        if isinstance(value, numpy.ndarray):
-            kwargs[key] = numpy.array(value)
-
-    return radec2wokxy(*args, **kwargs)
-
-
-# coordio modifies in place the arrays that SolvePointing passes to
-# radec2wokxy. With pandas>=3 those arrays are read-only and the solution fails.
-# This can be removed once it is fixed in coordio.
-if PANDAS_VERSION >= 3:
-    # The wrapper accepts any arguments so its signature does not match exactly.
-    coordio.guide.radec2wokxy = _radec2wokxy_copy  # ty: ignore[invalid-assignment]
 
 
 def _query_gaia(query: str, connection_string: str) -> polars.DataFrame:

@@ -5,6 +5,11 @@
 ### 🔧 Fixed
 
 * [#63](https://github.com/sdss/cherno/pull/63): Changing the guide cameras with `set cameras guide` now has effect in the next exposure. Before, once the guider had converged, it kept using the previous cameras until it needed a new full solution.
+* [#64](https://github.com/sdss/cherno/pull/64): Require `coordio` 1.19.2, which does not match several detections to the same Gaia star. Before, the additional matches increased the fit RMS of some cameras and biased the corrections, usually by a few hundredths of an arcsecond.
+
+### ⚙️ Engineering
+
+* [#64](https://github.com/sdss/cherno/pull/64): Remove the workaround for `coordio` failing with pandas 3, which is not needed with `coordio` 1.19.2.
 
 
 ## 1.4.0 - December 30, 2026
