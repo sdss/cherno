@@ -2,6 +2,10 @@
 
 ## Next release
 
+### 🚀 New
+
+* [#65](https://github.com/sdss/cherno/pull/65): Add `guider.camera_rejection` to the configuration, which repeats the fit without the cameras that do not agree with the others. It is disabled by default. Each camera is compared with a fit of the other cameras, and rejected if its RMS is greater than `min_rms` and than `max_median_ratio` times the median RMS of the others. It works in the same way with all the guiding algorithms, including the fast solution. It replaces `guider.fit_rms_sigma`, which had no effect when guiding and is now ignored.
+
 ### 🔧 Fixed
 
 * [#63](https://github.com/sdss/cherno/pull/63): Changing the guide cameras with `set cameras guide` now has effect in the next exposure. Before, once the guider had converged, it kept using the previous cameras until it needed a new full solution.

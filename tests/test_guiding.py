@@ -22,6 +22,7 @@ from typing import Any, Callable
 
 import numpy
 import pandas
+import polars
 import polars.testing
 import pytest
 from sqlalchemy.exc import OperationalError
@@ -434,6 +435,137 @@ async def test_fast_solution_camera_without_sources(command, simulate, get_guide
         methods.append(solution.guide_data[0].solve_method)
 
     assert methods == ["coordio", "coordio-fast"]
+
+
+def displace_camera(field: SimulatedField, camera: int, offset: float):
+    """Displaces a camera in the focal plane with respect to the others, in arcsec."""
+
+    pixels = offset / config["pixel_scale"]
+    field.stars[camera] = field.stars[camera].with_columns(y=polars.col("y") + pixels)
+
+
+@BOTH
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("camera", [1, 6])
+async def test_reject_camera(
+    observatory: str,
+    command,
+    simulate,
+    get_guider,
+    camera: int,
+    enabled: bool,
+):
+    """A camera that does not agree with the others is not used in any solution."""
+
+    config["guider"]["camera_rejection"]["enabled"] = enabled
+
+    field = simulate(ra_error=0.3, dec_error=-0.2)
+    guider = get_guider(field)
+
+    async def process(exposure_no: int):
+        command.replies.clear()
+        solution = await guider.process(
+            command,
+            field.write_images(exposure_no, simulate_data=False),
+            correct=False,
+            write_proc=False,
+        )
+        assert solution.valid_solution
+        assert solution.guider_fit is not None
+
+        # All the cameras have a WCS, including the one rejected.
+        assert all(data.wcs is not None for data in solution.guide_data)
+
+        cameras = sorted(solution.guider_fit.cameras)
+        fit_rms = command.replies.get("fit_rms_camera")
+        assert [cc for cc in CAMERAS if fit_rms[2 * cc]] == cameras
+
+        warned = f"Refitting without camera {camera}" in str(
+            [reply.message for reply in command.replies]
+        )
+        assert warned == (camera not in cameras)
+
+        return solution, solution.guide_data[0].solve_method, cameras, fit_rms
+
+    others = [cc for cc in CAMERAS if cc != camera]
+    displace_camera(field, camera, 2)
+
+    for exposure_no, method in [(1, "coordio"), (2, "coordio-fast")]:
+        solution, solve_method, cameras, fit_rms = await process(exposure_no)
+        assert solve_method == method
+
+        error = numpy.hypot(solution.delta_ra - 0.3, solution.delta_dec + 0.2)
+        if enabled:
+            assert cameras == others
+            assert error < 0.05
+            assert abs(solution.delta_rot) < 1
+            assert fit_rms[0] < 0.1
+        else:
+            assert cameras == list(CAMERAS)
+            assert error > 0.15
+            assert fit_rms[0] > 0.4
+
+        # The RMS of the camera is reported even if it is not used. In that case it is
+        # the actual offset.
+        camera_rms = fit_rms[2 * camera - 1]
+        assert camera_rms == (
+            pytest.approx(2, abs=0.1) if enabled else pytest.approx(1.3, abs=0.2)
+        )
+
+    # When the camera agrees again it is used in the next exposure.
+    displace_camera(field, camera, -2)
+    solution, solve_method, cameras, _ = await process(3)
+
+    assert solve_method == "coordio-fast"
+    assert cameras == list(CAMERAS)
+    assert solution.delta_ra == pytest.approx(0.3, abs=0.05)
+    assert solution.delta_dec == pytest.approx(-0.2, abs=0.05)
+
+
+async def test_reject_two_cameras(command, simulate, get_guider):
+    """The cameras are rejected one at a time, until the others agree."""
+
+    config["guider"]["camera_rejection"]["enabled"] = True
+
+    field = simulate(ra_error=0.3)
+    guider = get_guider(field)
+    displace_camera(field, 2, 2.5)
+    displace_camera(field, 5, 15)
+
+    solution = await guider.process(
+        command,
+        field.write_images(1, simulate_data=False),
+        correct=False,
+        write_proc=False,
+    )
+
+    assert sorted(solution.guider_fit.cameras) == [1, 3, 4, 6]
+    assert solution.delta_ra == pytest.approx(0.3, abs=0.05)
+    assert solution.delta_dec == pytest.approx(0, abs=0.05)
+
+
+@BOTH
+async def test_reject_camera_processes(
+    observatory: str,
+    command,
+    gaia_guider,
+):
+    """The full solution rejects cameras in another process, with the configuration."""
+
+    config["guider"]["camera_rejection"]["enabled"] = True
+
+    field, guider, pids = gaia_guider
+    displace_camera(field, 4, 2)
+
+    solution = await guider.process(
+        command,
+        field.write_images(simulate_data=False),
+        correct=False,
+        write_proc=False,
+    )
+
+    assert len(pids) == 1 and os.getpid() not in pids
+    assert sorted(solution.guider_fit.cameras) == [1, 2, 3, 5, 6]
 
 
 async def test_extraction_processes(command, calibs, simulate, mocker):
