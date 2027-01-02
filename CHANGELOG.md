@@ -7,6 +7,22 @@
 * [#62](https://github.com/sdss/cherno/pull/62): Do not save the calibrated image in the `proc-` files, which reduces their size from about 3.7 to 0.14 MB. The first extension is still there, with the same header but without data, and the tables do not change. Use the new `cherno.guider.get_proc_data` function to recreate the calibrated image from the raw image and the calibrations in the header.
 
 
+## 1.4.1 - January 1, 2027
+
+### 🚀 New
+
+* [#65](https://github.com/sdss/cherno/pull/65): Add `guider.camera_rejection` to the configuration, which repeats the fit without the cameras that do not agree with the others. It is disabled by default. Each camera is compared with a fit of the other cameras, and rejected if its RMS is greater than `min_rms` and than `max_median_ratio` times the median RMS of the others. It works in the same way with all the guiding algorithms, including the fast solution. It replaces `guider.fit_rms_sigma`, which had no effect when guiding and is now ignored.
+
+### 🔧 Fixed
+
+* [#63](https://github.com/sdss/cherno/pull/63): Changing the guide cameras with `set cameras guide` now has effect in the next exposure. Before, once the guider had converged, it kept using the previous cameras until it needed a new full solution.
+* [#64](https://github.com/sdss/cherno/pull/64): Require `coordio` 1.19.2, which does not match several detections to the same Gaia star. Before, the additional matches increased the fit RMS of some cameras and biased the corrections, usually by a few hundredths of an arcsecond.
+
+### ⚙️ Engineering
+
+* [#64](https://github.com/sdss/cherno/pull/64): Remove the workaround for `coordio` failing with pandas 3, which is not needed with `coordio` 1.19.2.
+
+
 ## 1.4.0 - December 30, 2026
 
 ### 🚀 New

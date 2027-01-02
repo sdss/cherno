@@ -2445,7 +2445,7 @@ wheels = [
 
 [[package]]
 name = "sdss-cherno"
-version = "1.4.1a1"
+version = "1.4.2a1"
 source = { editable = "." }
 dependencies = [
     { name = "astropy" },
@@ -2495,7 +2495,7 @@ requires-dist = [
     { name = "psycopg2-binary", specifier = ">=2.9.5" },
     { name = "scipy", specifier = ">=1.13.0" },
     { name = "sdss-clu", specifier = ">=1.8.0" },
-    { name = "sdss-coordio", specifier = ">=1.19.1" },
+    { name = "sdss-coordio", specifier = ">=1.19.2" },
     { name = "sdsstools", specifier = ">=1.5.5" },
     { name = "simple-pid", specifier = ">=1.0.1" },
     { name = "sqlalchemy", specifier = ">=2.0.0,<2.1.0" },
@@ -2543,7 +2543,7 @@ wheels = [
 
 [[package]]
 name = "sdss-coordio"
-version = "1.19.1"
+version = "1.19.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "astropy" },
@@ -2559,16 +2559,16 @@ dependencies = [
     { name = "seaborn" },
     { name = "sep" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b5/fe/a4e4d20e6ae608aff35a3d8fb4aa3944c059480391a262bf2fb0927b9939/sdss_coordio-1.19.1.tar.gz", hash = "sha256:229146e08092afcd9ab5a3e9650d8589902322087e40226dcb7886920262575a", size = 464945, upload-time = "2026-12-27T01:40:30.191Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b8/b3/15814c6427e038b847b54a0c01d218d88c7ce35883b5c6a1520bcb0192af/sdss_coordio-1.19.2.tar.gz", hash = "sha256:09eef2e88a46f32d59723e21edde2e1be9d78b41d4153236276149865d650865", size = 466698, upload-time = "2027-01-02T02:39:29.645Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/fe/59/f97f5dd4f829974a3c6afc9df0b4de329a84b9e11a797461ac40641c68b2/sdss_coordio-1.19.1-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:0764a0b2d219d38988d35894eeb4b462cf8859d2ba7b0a7361674cd5bf8b40ea", size = 689565, upload-time = "2026-12-27T01:39:10.407Z" },
-    { url = "https://files.pythonhosted.org/packages/d8/1b/361b56679935d39be01a34fecaaa5929af898618e9bfdb6f8894cab9fd88/sdss_coordio-1.19.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:32df42de938cb0c3c8f14a4f9265e0177cef239cdd2c3940d0e41c889dfbd683", size = 1526358, upload-time = "2026-12-27T01:40:44.905Z" },
-    { url = "https://files.pythonhosted.org/packages/d2/62/b5f49784b5a5a6066accfb38a290b23b5e65c0fbb0e17f64b39b3527cb2a/sdss_coordio-1.19.1-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:d22106bff8174c8e1ee4c4f4b8e2c9280f71aeee213e0bbd3321bc538590e3ae", size = 689663, upload-time = "2026-12-27T01:39:04.819Z" },
-    { url = "https://files.pythonhosted.org/packages/ab/01/e2838628f580175a0f8f8dafd63bdfdc6ae1e563312e87fbece1912276f1/sdss_coordio-1.19.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:18b9d66a3f7c9746c78033dc9cf36146a33cb2c290d76cf9736e217f921ebaef", size = 1525674, upload-time = "2026-12-27T01:40:45.869Z" },
-    { url = "https://files.pythonhosted.org/packages/72/7f/978457a242a1c052c3b82692860c552c6dccb054c257f0f97709c690a888/sdss_coordio-1.19.1-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:c1f3adbd285f283fbb2d55128528d814cb41c377651f4831894d51c645913a5b", size = 690325, upload-time = "2026-12-27T01:39:10.35Z" },
-    { url = "https://files.pythonhosted.org/packages/a7/39/9368c0b086ccfa0e8d2d3f0edd1d8ba202d93bef1215773761f2c805c810/sdss_coordio-1.19.1-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:cef0922cd262a17b8a430f5ffeabaea4d95071db26bb33b6c0b88b22d544cd58", size = 1524040, upload-time = "2026-12-27T01:40:46.924Z" },
-    { url = "https://files.pythonhosted.org/packages/f0/f7/58294cfc801256864fe4bddb5c97dac9b952c007f755d8b23eb76b00e56f/sdss_coordio-1.19.1-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:51b87c5f34f9ea05dfaabc2f6d4331b8e496392037b70dc0926f91ac39b33217", size = 690399, upload-time = "2026-12-27T01:39:08.722Z" },
-    { url = "https://files.pythonhosted.org/packages/de/52/e6f517dc572182b157555cd99dcaaae14208204200449050b61b8d9c864f/sdss_coordio-1.19.1-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:6199b8c430192134ba8a90bb212446c0e1a2bdcba612e1213195c645aea9ed59", size = 1527944, upload-time = "2026-12-27T01:40:48.466Z" },
+    { url = "https://files.pythonhosted.org/packages/17/59/62a89d0fdfa5ebc11301fbcf8a67d85de43688d722ffd0aafbf9dc30758a/sdss_coordio-1.19.2-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:415969304ae60ffaa26689c31c51f2356e70ac5bfdf226e64f9ffa7f8342f858", size = 689872, upload-time = "2027-01-02T02:37:53.268Z" },
+    { url = "https://files.pythonhosted.org/packages/85/c8/fcc425b6bb9d5e9949d1cf637f85b8ef97b0e7a3d6252efc9fb7d889e4a4/sdss_coordio-1.19.2-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:80a739c44bb79dbb4f0386ac66d9c1447b60a87e6b4453702ddea292cc0eab1f", size = 1526680, upload-time = "2027-01-02T02:39:12.639Z" },
+    { url = "https://files.pythonhosted.org/packages/ac/c7/329c144898166352f4b0647fcfbaae6d4b84dd63864df398b5927d39650e/sdss_coordio-1.19.2-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:73da1f05847e975fe8d2bafd98c6e0560e50f0a1e8806ac71ba7346adbfe47c7", size = 689989, upload-time = "2027-01-02T02:38:07.328Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/7a/37c8dbc041f0d5efe775d072d347fc2aa62fea9ceae3aecbc7d7f16e75aa/sdss_coordio-1.19.2-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:5e6e2c46403d56c3ab1d32cb854f24a08759f8d83d38da6e8593be00a1c241e6", size = 1525992, upload-time = "2027-01-02T02:39:14.076Z" },
+    { url = "https://files.pythonhosted.org/packages/9c/4b/373217cdf0ea43fdd154da4b3b4dbb767a4d95d2d03e00d62b7c0230f832/sdss_coordio-1.19.2-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:8eac4153e223b6817690088b419219f223943f5800870c46b58640ae6fed1d37", size = 690677, upload-time = "2027-01-02T02:38:18.91Z" },
+    { url = "https://files.pythonhosted.org/packages/9b/d9/29f03013a16423c54d6288bbb58a192d8b09cc5419b4072fc06a176aac3b/sdss_coordio-1.19.2-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:e000a6baff9b2dab2b6f7a647de1da5b5af50574ee31b0151ce47ab0390e3d3b", size = 1524361, upload-time = "2027-01-02T02:39:15.388Z" },
+    { url = "https://files.pythonhosted.org/packages/5c/d8/921c852e233a364e619584969559f49ffdf823e8ecbc469afb6ed835e69b/sdss_coordio-1.19.2-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:71d18ff1eb3471952808181a34f69bd9169a521ea6a70752a0b65be416b31eb5", size = 690715, upload-time = "2027-01-02T02:38:08.583Z" },
+    { url = "https://files.pythonhosted.org/packages/bb/a7/ada9fa22fc02094a46d28e547fa6a0d9b38f0e04324e3c75544b6f8ca3fb/sdss_coordio-1.19.2-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:27dccdeacf507f287278a0f3381d26932c38c4c31a29a4e7ff92b7ca7fe7d5d1", size = 1528261, upload-time = "2027-01-02T02:39:16.784Z" },
 ]
 
 [[package]]

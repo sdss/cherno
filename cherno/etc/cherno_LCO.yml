@@ -127,7 +127,12 @@ guider:
   gaia_min_matched_stars: 4
   gaia_distance_upper_bound: 100
   fit_all_detections: true
-  fit_rms_sigma: 2
+  camera_rejection:  # Fit without the cameras that do not agree with the others
+    enabled: false
+    # A camera is rejected if its RMS, relative to a fit of the other cameras, is greater
+    # than this number of times the median RMS of those cameras, and than min_rms (arcsec).
+    max_median_ratio: 3
+    min_rms: 0.8
   plot_rms: false
   max_delta_scale_ppm: 3000
   max_fit_rms: 2

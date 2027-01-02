@@ -1,6 +1,6 @@
 [project]
 name = "sdss-cherno"
-version = "1.4.1a1"
+version = "1.4.2a1"
 description = "SDSS guider actor"
 authors = [
     { name = "José Sánchez-Gallego", email = "gallegoj@uw.edu" }
@@ -16,7 +16,7 @@ dependencies = [
     "click>=8.0.0,<8.2.0",
     "astropy>=6.0.0",
     "click-default-group>=1.2.2",
-    "sdss-coordio>=1.19.1",
+    "sdss-coordio>=1.19.2",
     "simple-pid>=1.0.1",
 
     # SQLAlchemy 2.1 uses psycopg, instead of psycopg2, for postgresql:// URLs.

@@ -18,17 +18,15 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from functools import partial
 
-from typing import TYPE_CHECKING, Any, Coroutine, Literal
+from typing import TYPE_CHECKING, Any, Coroutine, Iterable, Literal
 
 import numpy
 import polars
 from astropy.io import fits
-from astropy.stats.sigma_clipping import SigmaClip
 from astropy.wcs import WCS, FITSFixedWarning
 from scipy.spatial import KDTree
 from simple_pid.pid import PID
 
-import coordio.guide
 from clu.command import FakeCommand
 from coordio import calibration, defaults
 from coordio.guide import (
@@ -38,13 +36,12 @@ from coordio.guide import (
     cross_match,
     gfa_to_radec,
     radec_to_gfa,
+    umeyama,
 )
-from coordio.utils import radec2wokxy
 
 from cherno import config, log
 from cherno.astrometry import AstrometryNet
 from cherno.dataframes import (
-    PANDAS_VERSION,
     from_pandas,
     read_sql,
     to_pandas,
@@ -80,23 +77,8 @@ __all__ = [
 ]
 
 
-def _radec2wokxy_copy(*args, **kwargs):
-    """Calls ``radec2wokxy`` with copies of the input arrays."""
-
-    args = [numpy.array(aa) if isinstance(aa, numpy.ndarray) else aa for aa in args]
-    for key, value in kwargs.items():
-        if isinstance(value, numpy.ndarray):
-            kwargs[key] = numpy.array(value)
-
-    return radec2wokxy(*args, **kwargs)
-
-
-# coordio modifies in place the arrays that SolvePointing passes to
-# radec2wokxy. With pandas>=3 those arrays are read-only and the solution fails.
-# This can be removed once it is fixed in coordio.
-if PANDAS_VERSION >= 3:
-    # The wrapper accepts any arguments so its signature does not match exactly.
-    coordio.guide.radec2wokxy = _radec2wokxy_copy  # ty: ignore[invalid-assignment]
+#: Do not reject cameras if only this number of them remain in the fit.
+MIN_FIT_CAMERAS = 3
 
 
 def _query_gaia(query: str, connection_string: str) -> polars.DataFrame:
@@ -142,17 +124,136 @@ def _count_matched(
     return int(numpy.sum(nearest < distance))
 
 
-def _solve_pointing(solve_pointing: SolvePointing) -> tuple[Any, SolvePointing]:
-    """Queries the Gaia database and fits the pointing. Runs in a different process.
+def _get_outlier_camera(
+    cameras: numpy.ndarray,
+    measured: numpy.ndarray,
+    predicted: numpy.ndarray,
+    observatory: str,
+) -> tuple[int, numpy.ndarray] | None:
+    """Returns the camera that should be rejected from a fit, or `None`.
 
-    Returns the fit and the input object, since the one in the main process does not
-    change.
+    Each camera is compared with a fit of the other cameras. The RMS with respect to the
+    fit of all the cameras is not a good criterion because an outlier also affects the
+    fit, and the RMS of the other cameras: with five cameras the RMS of the outlier is
+    never greater than about twice the median, regardless of how wrong it is.
+
+    The candidate is the camera without which the others agree best. This is not always
+    the one with the largest RMS, if the cameras are not evenly distributed. It is an
+    outlier if its RMS is greater than both an absolute value and a number of times the
+    median RMS of the other cameras in the same fit, as defined in
+    ``guider.camera_rejection``. Cameras are not rejected if only `.MIN_FIT_CAMERAS`
+    remain.
+
+    Parameters
+    ----------
+    cameras
+        The camera of each star used in the fit.
+    measured,predicted
+        2D arrays with the measured and predicted wok coordinates of the stars, in mm.
+    observatory
+        The observatory, which defines the plate scale.
+
+    Returns
+    -------
+    outlier
+        A tuple with the camera and its RMS in x, y, and combined, in mm.
 
     """
 
-    guider_fit = solve_pointing.solve()
+    options = config["guider"].get("camera_rejection", {})
+    unique = numpy.unique(cameras)
+    if not options.get("enabled", False) or len(unique) <= MIN_FIT_CAMERAS:
+        return None
 
-    return guider_fit, solve_pointing
+    # For each camera, its RMS and those of the others when it is not in the fit.
+    results: dict[int, tuple[numpy.ndarray, numpy.ndarray]] = {}
+    for camera in unique:
+        others = cameras != camera
+        scale, rotation, shift = umeyama(predicted[others].T, measured[others].T)
+        delta2 = (predicted @ (scale * rotation).T + shift - measured) ** 2
+
+        rms = {}
+        for cc in unique:
+            x2, y2 = delta2[cameras == cc].mean(axis=0)
+            rms[cc] = numpy.sqrt([x2, y2, x2 + y2])
+
+        rms_others = numpy.array([rms[cc][2] for cc in unique if cc != camera])
+        results[int(camera)] = (rms[camera], rms_others)
+
+    worst = min(results, key=lambda camera: numpy.sum(results[camera][1] ** 2))
+    rms, rms_others = results[worst]
+
+    min_rms = options["min_rms"] / 3600 * defaults.PLATE_SCALE[observatory]
+    if rms[2] > max(min_rms, options["max_median_ratio"] * numpy.median(rms_others)):
+        return worst, rms
+
+    return None
+
+
+def _reject_cameras(
+    solve_pointing: SolvePointing,
+    guider_fit: GuiderFit,
+) -> tuple[GuiderFit, dict[int, Any]]:
+    """Repeats the fit of a solved pointing without the cameras that are outliers.
+
+    Returns the new fit, and the WCS of the rejected cameras, which cannot be calculated
+    from ``solve_pointing`` after they are rejected. The fit RMS of those cameras is
+    relative to the fit of the other cameras.
+
+    """
+
+    rejected: dict[int, Any] = {}
+    rejected_rms: dict[int, numpy.ndarray] = {}
+
+    observatory = solve_pointing.observatory
+    exposure_no = solve_pointing.imgNum
+    obstime = solve_pointing.obsTimeRef
+    assert observatory and exposure_no is not None and obstime is not None
+
+    while True:
+        matched = solve_pointing.matchedSources
+        outlier = _get_outlier_camera(
+            matched["gfaNum"].to_numpy(),
+            matched[["xWokMeas", "yWokMeas"]].to_numpy(),
+            matched[["xWokPred", "yWokPred"]].to_numpy(),
+            observatory,
+        )
+        if outlier is None:
+            break
+
+        camera, rms = outlier
+        rejected[camera] = solve_pointing.fitWCS(camera)
+        rejected_rms[camera] = rms
+
+        # This only changes the detections of this exposure. The Gaia sources of all
+        # the cameras are kept, and the next exposure starts again with all of them.
+        centroids = solve_pointing.allCentroids
+        guider_fit = solve_pointing.reSolve(
+            exposure_no,
+            obstime,
+            solve_pointing.exptime,
+            centroids.loc[centroids["gfaNum"] != camera].copy(),
+        )
+
+    for camera, rms in rejected_rms.items():
+        guider_fit.fit_rms.loc[camera] = rms
+
+    return guider_fit, rejected
+
+
+def _solve_pointing(
+    solve_pointing: SolvePointing,
+) -> tuple[Any, SolvePointing, dict[int, Any]]:
+    """Queries the Gaia database and fits the pointing. Runs in a different process.
+
+    Returns the fit, the input object, since the one in the main process does not
+    change, and the WCS of the cameras that were rejected.
+
+    """
+
+    guider_fit, rejected = _reject_cameras(solve_pointing, solve_pointing.solve())
+
+    return guider_fit, solve_pointing, rejected
 
 
 @dataclass
@@ -292,6 +393,9 @@ class Guider:
         # reference to solve pointing instance, initialize to None
         self.solve_pointing: SolvePointing | None = None
 
+        # The guide cameras selected when solve_pointing was created.
+        self._solve_pointing_cameras: set[str] = set()
+
         # Consecutive exposures in which the telescope did not reply to a correction.
         self.n_tcc_timeouts: int = 0
 
@@ -345,6 +449,10 @@ class Guider:
         assert self.solve_pointing and self.solve_pointing.imgNum is not None
 
         if ex.exposure_no != self.solve_pointing.imgNum + 1:
+            return False
+
+        # The fast solution uses the same cameras as the previous one.
+        if self._solve_pointing_cameras != set(self.command.actor.state.guide_cameras):
             return False
 
         if self.solve_pointing.guide_rms_sky > 1:
@@ -431,14 +539,31 @@ class Guider:
                 sp_guider_fit = None
                 self.solve_pointing = None
             else:
+                sp_guider_fit, rejected = _reject_cameras(
+                    self.solve_pointing,
+                    sp_guider_fit,
+                )
+                self._report_rejected(rejected)
+
                 for gd in guide_data:
                     gfaNum = int(gd.camera.strip("gfa"))
                     gd.solved = True
-                    wcs = self.solve_pointing.fitWCS(gfaNum)
+                    if gfaNum in rejected:
+                        wcs = rejected[gfaNum]
+                    else:
+                        wcs = self.solve_pointing.fitWCS(gfaNum)
                     gd.wcs = wcs
                     gd.solve_method = "coordio-fast"
 
         return sp_guider_fit
+
+    def _report_rejected(self, cameras: Iterable[int]):
+        """Warns about the cameras that have been rejected from the fit."""
+
+        for camera in cameras:
+            self.command.warning(
+                f"Fit RMS found outlier detections. Refitting without camera {camera}."
+            )
 
     def validate_astrometry(self, data: list[GuideData], offset: list[float] | None):
         """Checks if the astrometry.net solution is valid."""
@@ -559,7 +684,7 @@ class Guider:
 
             # Report fit RMS. First value is the global fit RMS, then one for
             # each camera and a boolean indicating if that camera was used for the
-            # global fit. If a camera was rejected the fit RMS is set to -999.
+            # global fit. If a camera was not fitted the fit RMS is set to -999.
             fit_rms = _get_fit_rms(guider_fit)
             fit_rms_global = float(numpy.round(fit_rms[0] * mm_to_arcsec, 4))
             fit_rms_camera: list[int | float] = [fit_rms_global]
@@ -994,7 +1119,6 @@ class Guider:
 
         guide_cameras = self.command.actor.state.guide_cameras
         fit_cameras = [d.camera_id for d in solved if d.camera in guide_cameras]
-        fit_rms_sigma = config["guider"].get("fit_rms_sigma", 3)
         guider_fit = False
         while True:
             tmp_guider_fit = self.fitter.fit(
@@ -1009,7 +1133,7 @@ class Guider:
 
             # If we already had a solution and this fit failed or the fit RMS is bad,
             # just use the previous fit.
-            if guider_fit is not False and (fit_rms_sigma <= 0 or not tmp_guider_fit):
+            if guider_fit is not False and not tmp_guider_fit:
                 break
 
             # Update the fit with the previous one.
@@ -1019,28 +1143,20 @@ class Guider:
             if guider_fit is False:
                 break
 
-            # If only 3 cameras remain we exit. We don't want to reject any more.
-            if len(fit_cameras) <= 3:
-                break
-
-            sc = SigmaClip(fit_rms_sigma)
-            fit_rms = _get_fit_rms(guider_fit)
-            cameras_rms = numpy.array([fit_rms[cid] for cid in fit_cameras])
-            rms_clip = sc(cameras_rms)
-            assert isinstance(rms_clip, numpy.ma.MaskedArray)
-
-            # All the camera fit RMS are within X sigma. Exit.
-            if not numpy.ma.getmaskarray(rms_clip).any():
-                break
-
-            # Find the camera with the largest fit RMS and remove it. Redo the fit.
-            cam_max_rms = fit_cameras[int(numpy.nanargmax(cameras_rms))]
-
-            self.command.warning(
-                "Fit RMS found outlier detections. "
-                f"Refitting without camera {cam_max_rms}."
+            # Find if there is a camera that does not agree with the others. If so,
+            # remove it and redo the fit.
+            stars = guider_fit.gfa_wok["selected"].to_numpy() == 1
+            outlier = _get_outlier_camera(
+                guider_fit.gfa_wok.index.get_level_values("gfa_id").to_numpy()[stars],
+                guider_fit.astro_wok[["xwok", "ywok"]].to_numpy()[stars],
+                guider_fit.gfa_wok[["xwok", "ywok"]].to_numpy()[stars],
+                self.observatory,
             )
-            fit_cameras.remove(cam_max_rms)
+            if outlier is None:
+                break
+
+            self._report_rejected([outlier[0]])
+            fit_cameras.remove(outlier[0])
 
         return guider_fit
 
@@ -1058,7 +1174,8 @@ class Guider:
         field_dec = solved[0].field_dec
         field_pa = solved[0].field_pa
 
-        guide_cameras = self.command.actor.state.guide_cameras
+        # Copy the cameras, which can change while the fit is running.
+        guide_cameras = set(self.command.actor.state.guide_cameras)
 
         solve_pointing = SolvePointing(
             raCen=field_ra,
@@ -1088,7 +1205,7 @@ class Guider:
 
         # This queries the database, so it cannot run in the event loop.
         try:
-            guider_fit, self.solve_pointing = await run_in_executor(
+            guider_fit, self.solve_pointing, rejected = await run_in_executor(
                 _solve_pointing,
                 solve_pointing,
                 executor="process",
@@ -1097,9 +1214,15 @@ class Guider:
         except ChernoError as err:
             raise ChernoError(f"Failed fitting the Gaia sources: {err}") from err
 
+        self._solve_pointing_cameras = guide_cameras
+        self._report_rejected(rejected)
+
         for gd in data:
             gfaNum = int(gd.camera.strip("gfa"))
-            wcs = self.solve_pointing.fitWCS(gfaNum)
+            if gfaNum in rejected:
+                wcs = rejected[gfaNum]
+            else:
+                wcs = self.solve_pointing.fitWCS(gfaNum)
             gd.wcs = wcs
 
         return guider_fit

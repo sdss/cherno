@@ -47,6 +47,26 @@ from .simulation import CAMERAS
 
 DATA = pathlib.Path(__file__).parent / "data"
 
+# In these exposures coordio<1.19.2 matched two detections to the same Gaia star, which
+# biased the fit at the telescope (see https://github.com/sdss/coordio/pull/38). These
+# are the results with only the closest detection.
+WITHOUT_DUPLICATES: dict[str, dict[str, float]] = {
+    "lco-61398-0161": {
+        "DELTARA": -0.01288,
+        "DELTADEC": -0.14653,
+        "DELTAROT": -33.3191,
+        "DELTASCL": 0.9999825,
+        "RMS": 0.626,
+    },
+    "lco-61398-0271": {
+        "DELTARA": -0.52792,
+        "DELTADEC": -14.02681,
+        "DELTAROT": -69.2087,
+        "DELTASCL": 0.9999778,
+        "RMS": 14.357,
+    },
+}
+
 
 class RealExposure:
     """An exposure taken at the telescope."""
@@ -212,6 +232,7 @@ def check_solution(
     header: fits.Header,
     radec: float,
     rot: float,
+    rms: float = 0.005,
 ):
     """Compares a solution with the one measured at the telescope, in arcsec."""
 
@@ -219,7 +240,7 @@ def check_solution(
     assert solution.delta_dec == pytest.approx(header["DELTADEC"], abs=radec)
     assert solution.delta_rot == pytest.approx(header["DELTAROT"], abs=rot)
     assert solution.delta_scale == pytest.approx(header["DELTASCL"], abs=5e-6)
-    assert solution.rms == pytest.approx(header["RMS"], abs=0.005)
+    assert solution.rms == pytest.approx(header["RMS"], abs=rms)
 
     for data in solution.guide_data:
         assert data.solve_method == header["SOLVMODE"]
@@ -243,7 +264,14 @@ async def test_solution(process, observatory: str, name: str):
     solution = await process(exposure)
 
     assert solution.valid_solution
-    check_solution(solution, exposure.header, radec=0.001, rot=0.01)
+
+    header = exposure.header.copy()
+    if name in WITHOUT_DUPLICATES:
+        # The change with respect to the values measured at the telescope is small.
+        check_solution(solution, header, radec=0.03, rot=1, rms=0.1)
+        header.update(WITHOUT_DUPLICATES[name])
+
+    check_solution(solution, header, radec=0.001, rot=0.01)
 
 
 @pytest.mark.parametrize("observatory", ["LCO"], indirect=True)

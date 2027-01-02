@@ -27,6 +27,7 @@ from astropy.io import fits
 from astropy.wcs import WCS
 
 import coordio.guide
+from coordio import defaults
 
 import cherno.guider
 from cherno import config
@@ -34,6 +35,7 @@ from cherno.exceptions import ChernoError
 from cherno.guider import (
     AstrometricSolution,
     AxesPID,
+    _get_outlier_camera,
     get_focus_error,
     get_proc_data,
     get_proc_headers,
@@ -494,6 +496,7 @@ class TestFit:
     async def test_outlier_camera(self, command, guider, guide_data, camera: int):
         """A camera with a bad solution is rejected."""
 
+        config["guider"]["camera_rejection"]["enabled"] = True
         self.offset_wcs(guide_data[camera - 1], 3)
 
         result = await guider.fit(guide_data, config["default_offset"])
@@ -503,7 +506,18 @@ class TestFit:
         assert result.delta_dec == pytest.approx(-0.4, abs=0.03)
         assert f"Refitting without camera {camera}" in str(get_messages(command))
 
+    async def test_outlier_camera_disabled(self, guider, guide_data):
+        """By default all the cameras are used."""
+
+        self.offset_wcs(guide_data[2], 3)
+
+        result = await guider.fit(guide_data, config["default_offset"])
+
+        assert sorted(result.cameras) == list(CAMERAS)
+        assert abs(result.delta_dec + 0.4) > 0.3
+
     async def test_keeps_three_cameras(self, guider, guide_data):
+        config["guider"]["camera_rejection"]["enabled"] = True
         self.offset_wcs(guide_data[2], 20)
 
         result = await guider.fit(guide_data[0:3], config["default_offset"])
@@ -533,6 +547,100 @@ class TestFit:
         mocker.patch.object(guider.fitter, "fit", return_value=False)
 
         assert await guider.fit(guide_data, config["default_offset"]) is False
+
+
+class TestOutlierCamera:
+    """The rule to find the camera that does not agree with the others."""
+
+    @pytest.fixture(autouse=True)
+    def enable(self, actor):
+        config["guider"]["camera_rejection"].update(
+            {"enabled": True, "max_median_ratio": 3, "min_rms": 0.8}
+        )
+
+    @staticmethod
+    def get_outlier(
+        observatory: str,
+        offsets: dict[int, float],
+        cameras=CAMERAS,
+        noise: float = 0.15,
+    ):
+        """Returns the outlier, and its RMS in arcsec, when some cameras are offset.
+
+        The offsets and the noise in each axis are in arcsec. There is also a shift,
+        rotation, and scale common to all the cameras, which must have no effect.
+
+        """
+
+        rng = numpy.random.default_rng(1)
+        arcsec_to_mm = defaults.PLATE_SCALE[observatory] / 3600
+
+        ids = numpy.repeat(cameras, 30)
+        angle = numpy.radians(60 * ids)
+        predicted = 300 * numpy.column_stack([numpy.cos(angle), numpy.sin(angle)])
+        predicted += rng.uniform(-10, 10, predicted.shape)
+
+        rotation = numpy.array([[1, -1e-3], [1e-3, 1]])
+        measured = 1.0002 * predicted @ rotation.T + [0.5, -0.2]
+        measured += rng.normal(0, noise * arcsec_to_mm, measured.shape)
+        for camera, offset in offsets.items():
+            measured[ids == camera, 1] += offset * arcsec_to_mm
+
+        outlier = _get_outlier_camera(ids, measured, predicted, observatory)
+        if outlier is None:
+            return None
+
+        return outlier[0], outlier[1] / arcsec_to_mm
+
+    @pytest.mark.parametrize("observatory", ["APO", "LCO"], indirect=True)
+    @pytest.mark.parametrize("n_cameras", [4, 5, 6])
+    @pytest.mark.parametrize("offset", [1.2, 3, 50])
+    def test_outlier(self, observatory: str, n_cameras: int, offset: float):
+        outlier = self.get_outlier(observatory, {2: offset}, CAMERAS[:n_cameras])
+
+        assert outlier is not None
+        assert outlier[0] == 2
+
+        # The RMS is the actual offset, which is only in the y axis.
+        xrms, yrms, rms = outlier[1]
+        assert xrms == pytest.approx(0.15, abs=0.15)
+        assert yrms == pytest.approx(offset, abs=0.2)
+        assert rms == pytest.approx(numpy.hypot(xrms, yrms))
+
+    @pytest.mark.parametrize("observatory", ["APO", "LCO"], indirect=True)
+    @pytest.mark.parametrize(
+        "offsets,cameras,noise",
+        [
+            ({}, CAMERAS, 0.15),
+            ({}, CAMERAS, 1.5),  # Bad, but all of them are similar.
+            ({2: 0.5}, CAMERAS, 0.15),  # Smaller than min_rms.
+            ({2: 1.2}, CAMERAS, 0.5),  # Less than three times the median.
+            ({2: 5}, (1, 2, 3), 0.15),  # Too few cameras.
+        ],
+    )
+    def test_no_outlier(self, observatory: str, offsets, cameras, noise: float):
+        assert self.get_outlier(observatory, offsets, cameras, noise) is None
+
+    def test_config(self, observatory: str):
+        options = config["guider"]["camera_rejection"]
+        assert self.get_outlier(observatory, {2: 1.2}) is not None
+
+        options["min_rms"] = 1.5
+        assert self.get_outlier(observatory, {2: 1.2}) is None
+
+        options.update({"min_rms": 0.8, "max_median_ratio": 10})
+        assert self.get_outlier(observatory, {2: 1.2}) is None
+
+        options.update({"max_median_ratio": 3, "enabled": False})
+        assert self.get_outlier(observatory, {2: 1.2}) is None
+
+        del config["guider"]["camera_rejection"]
+        assert self.get_outlier(observatory, {2: 1.2}) is None
+
+
+@pytest.mark.parametrize("observatory", ["APO", "LCO"], indirect=True)
+def test_camera_rejection_default(observatory: str, actor):
+    assert config["guider"]["camera_rejection"]["enabled"] is False
 
 
 class TestRejection:
