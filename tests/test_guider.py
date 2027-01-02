@@ -37,6 +37,7 @@ from cherno.guider import (
     AxesPID,
     _get_outlier_camera,
     get_focus_error,
+    get_proc_data,
     get_proc_headers,
     write_proc_image,
 )
@@ -1039,8 +1040,13 @@ async def test_proc_image(actor, field, process, mocker):
         assert len(hdus["CENTROIDS"].data) == field.n_stars
         assert len(hdus["GAIAMATCH"].data) == field.n_stars
 
+        # The pixels are not saved.
+        assert hdus[1].data is None
+        assert hdus[1].header["NAXIS"] == 0
         header = hdus[1].header
         wcs = WCS(header)
+
+    assert header["BKG_ADU"] == 0.0
 
     # Keywords from the raw image are kept.
     assert header["CAMNAME"] == "gfa1n"
@@ -1069,6 +1075,69 @@ async def test_proc_image(actor, field, process, mocker):
 
     with pytest.raises(OSError):
         write_proc_image(guide_data, overwrite=False)
+
+
+@pytest.mark.parametrize("compression", ["RICE_1", "GZIP_2"])
+async def test_get_proc_data(field, process, mocker, tmp_path, compression):
+    """Tests recreating the calibrated image from the raw image."""
+
+    rng = numpy.random.default_rng(1)
+    calib_dir = tmp_path / "calib"
+    calib_dir.mkdir()
+
+    calibs = {}
+    for name, value in [("bias", 900.0), ("dark", 5.0), ("flat", 1.0)]:
+        calibs[name] = rng.normal(value, 0.01, (32, 32))
+        fits.PrimaryHDU(calibs[name]).writeto(calib_dir / f"{name}.fits")
+        config["calib"]["gfa1"][name] = str(calib_dir / f"{name}.fits")
+
+    solution = await process()
+    guide_data = solution.guide_data[0]
+
+    # Replace the raw image with a compressed one, as written by flicamera.
+    raw_path = pathlib.Path(guide_data.path)
+    raw_header = fits.getheader(raw_path, 1)
+    raw = rng.normal(1000, 25, (32, 32)).astype("uint16")
+    raw_hdu = fits.CompImageHDU(raw, header=raw_header, compression_type=compression)
+    fits.HDUList([fits.PrimaryHDU(), raw_hdu]).writeto(
+        raw_path,
+        overwrite=True,
+        checksum=True,
+    )
+
+    mocker.patch.object(os, "nice", return_value=0)
+    write_proc_image(guide_data)
+    proc_path = guide_data.proc_image
+
+    dark = calibs["dark"] / raw_header["GAIN"] * raw_header["EXPTIMEN"]
+    expected = (raw - calibs["bias"] - dark) / calibs["flat"]
+
+    data = get_proc_data(proc_path)
+    numpy.testing.assert_allclose(data, expected)
+
+    # The keywords that describe the pixels of the raw image are not copied.
+    header = fits.getheader(proc_path, 1)
+    assert not {"BSCALE", "BZERO", "CHECKSUM", "DATASUM"} & set(header)
+    assert header["BKG_ADU"] == pytest.approx(numpy.median(expected))
+
+    # The raw image and the calibrations are in a different place.
+    new_raw_path = raw_path.rename(tmp_path / "raw.fits")
+    new_calib_dir = calib_dir.rename(tmp_path / "new_calib")
+    with pytest.raises(FileNotFoundError):
+        get_proc_data(proc_path)
+
+    data = get_proc_data(proc_path, raw_path=new_raw_path, calib_dir=new_calib_dir)
+    numpy.testing.assert_allclose(data, expected)
+
+
+def test_get_proc_data_old_files(tmp_path):
+    """Files from older versions have the image."""
+
+    data = numpy.arange(16.0).reshape(4, 4)
+    path = tmp_path / "proc-gimg-gfa1n-0001.fits"
+    fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(data)]).writeto(path)
+
+    numpy.testing.assert_array_equal(get_proc_data(path), data)
 
 
 async def test_proc_headers_disabled_axes(actor):

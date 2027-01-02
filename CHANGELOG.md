@@ -1,5 +1,12 @@
 # Changelog
 
+## Next release
+
+### 💥 Breaking changes
+
+* [#62](https://github.com/sdss/cherno/pull/62): Do not save the calibrated image in the `proc-` files, which reduces their size from about 3.7 to 0.14 MB. The first extension is still there, with the same header but without data, and the tables do not change. Use the new `cherno.guider.get_proc_data` function to recreate the calibrated image from the raw image and the calibrations in the header.
+
+
 ## 1.4.1 - January 1, 2027
 
 ### 🚀 New

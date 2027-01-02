@@ -23,6 +23,8 @@ from collections.abc import Sequence
 import numpy
 from astropy.io import fits
 
+from cherno.guider import get_proc_data
+
 
 HERE = pathlib.Path(__file__).parent
 
@@ -106,7 +108,7 @@ def create_cutout(
 
         # The rounding is much smaller than the noise. Some pixels are negative, so do
         # not use unsigned integers.
-        data = hdul[1].data[y0 : y0 + size, x0 : x0 + size]
+        data = get_proc_data(proc)[y0 : y0 + size, x0 : x0 + size]
         data = data.round().astype("float32")
         image = fits.ImageHDU(data, name="RAW")
         image.header.update({key: header[key] for key in KEYS if key in header})
