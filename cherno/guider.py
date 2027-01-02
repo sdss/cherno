@@ -286,6 +286,9 @@ class Guider:
         # reference to solve pointing instance, initialize to None
         self.solve_pointing: SolvePointing | None = None
 
+        # The guide cameras selected when solve_pointing was created.
+        self._solve_pointing_cameras: set[str] = set()
+
         # Consecutive exposures in which the telescope did not reply to a correction.
         self.n_tcc_timeouts: int = 0
 
@@ -339,6 +342,10 @@ class Guider:
         assert self.solve_pointing and self.solve_pointing.imgNum is not None
 
         if ex.exposure_no != self.solve_pointing.imgNum + 1:
+            return False
+
+        # The fast solution uses the same cameras as the previous one.
+        if self._solve_pointing_cameras != set(self.command.actor.state.guide_cameras):
             return False
 
         if self.solve_pointing.guide_rms_sky > 1:
@@ -1052,7 +1059,8 @@ class Guider:
         field_dec = solved[0].field_dec
         field_pa = solved[0].field_pa
 
-        guide_cameras = self.command.actor.state.guide_cameras
+        # Copy the cameras, which can change while the fit is running.
+        guide_cameras = set(self.command.actor.state.guide_cameras)
 
         solve_pointing = SolvePointing(
             raCen=field_ra,
@@ -1090,6 +1098,8 @@ class Guider:
             )
         except ChernoError as err:
             raise ChernoError(f"Failed fitting the Gaia sources: {err}") from err
+
+        self._solve_pointing_cameras = guide_cameras
 
         for gd in data:
             gfaNum = int(gd.camera.strip("gfa"))
