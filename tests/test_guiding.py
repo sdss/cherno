@@ -357,6 +357,85 @@ async def test_fast_solution_lost(command, simulate, get_guider):
     assert solution.delta_ra == pytest.approx(2.5, abs=0.1)
 
 
+@BOTH
+@pytest.mark.parametrize("remove", [True, False])
+async def test_fast_solution_guide_cameras(
+    observatory: str,
+    actor,
+    command,
+    simulate,
+    get_guider,
+    remove: bool,
+):
+    """Changing the guide cameras has effect when the guider has converged."""
+
+    all_cameras = [f"gfa{camera}" for camera in CAMERAS]
+    cameras = [all_cameras, all_cameras[:-1]]
+    if not remove:
+        cameras.reverse()
+
+    field = simulate(ra_error=0.2)
+    guider = get_guider(field)
+
+    async def process(exposure_no: int):
+        images = field.write_images(exposure_no, simulate_data=False)
+        solution = await guider.process(
+            command,
+            images,
+            correct=False,
+            write_proc=False,
+        )
+        assert solution.delta_ra == pytest.approx(0.2, abs=0.05)
+        assert solution.guider_fit is not None
+
+        used = [f"gfa{camera}" for camera in sorted(solution.guider_fit.cameras)]
+        return solution.guide_data[0].solve_method, used
+
+    actor.state.guide_cameras = cameras[0]
+    assert await process(1) == ("coordio", cameras[0])
+    assert await process(2) == ("coordio-fast", cameras[0])
+
+    # The first exposure after the change needs a new solution.
+    actor.state.guide_cameras = cameras[1]
+    assert await process(3) == ("coordio", cameras[1])
+    assert await process(4) == ("coordio-fast", cameras[1])
+
+    # The order does not matter.
+    actor.state.guide_cameras = cameras[1][::-1]
+    assert await process(5) == ("coordio-fast", cameras[1])
+
+
+async def test_fast_solution_camera_without_sources(command, simulate, get_guider):
+    """A guide camera without detections does not prevent the fast solution."""
+
+    field = simulate(ra_error=0.2)
+    guider = get_guider(field)
+    extract = guider.extractor.process.side_effect
+
+    def extract_no_sources(image, **kwargs):
+        data = extract(image, **kwargs)
+        if data.camera == "gfa6":
+            data.regions = data.regions.clear()
+            data.nregions = data.nvalid = 0
+        return data
+
+    guider.extractor.process.side_effect = extract_no_sources
+
+    methods = []
+    for exposure_no in [1, 2]:
+        images = field.write_images(exposure_no, simulate_data=False)
+        solution = await guider.process(
+            command,
+            images,
+            correct=False,
+            write_proc=False,
+        )
+        assert sorted(solution.guider_fit.cameras) == [1, 2, 3, 4, 5]
+        methods.append(solution.guide_data[0].solve_method)
+
+    assert methods == ["coordio", "coordio-fast"]
+
+
 async def test_extraction_processes(command, calibs, simulate, mocker):
     """The images are extracted in other processes with the current configuration."""
 
